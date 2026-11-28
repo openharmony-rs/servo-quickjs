@@ -13,6 +13,11 @@ fn main() {
         // Reference counting is inlined in Rust (servo-quickjs/src/lib.rs): an FFI call per count
         // change showed up in profiles of DOM access.
         .blocklist_function("JS_(Dup|Free)Value(RT)?|JS_(Dup|Free)Context")
+        // C debugging helpers, unused from Rust. `JS_DumpMemoryUsage` takes a `FILE *`, which
+        // would copy the libc's private, version-specific `struct _IO_FILE` in here, and
+        // `JSPrintValueOptions` is the only C bitfield.
+        .blocklist_function("JS_DumpMemoryUsage|JS_PrintValue.*")
+        .blocklist_type("JSPrintValue.*|FILE|_IO_.*|__off(64)?_t")
         .wrap_static_fns(true)
         .wrap_static_fns_path(out.join("static_wrappers"))
         .wrap_static_fns_suffix("__sys")
