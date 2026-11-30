@@ -15,9 +15,11 @@ fn main() {
         .blocklist_function("JS_(Dup|Free)Value(RT)?|JS_(Dup|Free)Context")
         // C debugging helpers, unused from Rust. `JS_DumpMemoryUsage` takes a `FILE *`, which
         // would copy the libc's private, version-specific `struct _IO_FILE` in here, and
-        // `JSPrintValueOptions` is the only C bitfield.
+        // `JSPrintValueOptions` is the only C bitfield. bindgen still emits the types of a
+        // blocklisted struct's fields, so the libc's reserved `__*_t` typedefs go too (glibc 2.44
+        // adds a `__uint64_t` field).
         .blocklist_function("JS_DumpMemoryUsage|JS_PrintValue.*")
-        .blocklist_type("JSPrintValue.*|FILE|_IO_.*|__off(64)?_t")
+        .blocklist_type("JSPrintValue.*|FILE|_IO_.*|__[a-z0-9_]+_t")
         .wrap_static_fns(true)
         .wrap_static_fns_path(out.join("static_wrappers"))
         .wrap_static_fns_suffix("__sys")
