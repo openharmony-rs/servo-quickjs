@@ -35,6 +35,8 @@ pub const JS_EVAL_FLAG_ASYNC: u32 = 128;
 pub const JS_EVAL_FLAG_NO_RESOLVE: u32 = 256;
 pub const JS_EVAL_FLAG_MUTED_ERRORS: u32 = 512;
 pub const JS_EVAL_FLAG_STANDALONE_FUNCTION: u32 = 1024;
+pub const JS_SHUTDOWN_AFTER_GC: u32 = 0;
+pub const JS_SHUTDOWN_AFTER_FORCE_FREE: u32 = 1;
 pub const JS_ATOM_NULL: u32 = 0;
 pub const JS_CALL_FLAG_CONSTRUCTOR: u32 = 1;
 pub const JS_INVALID_CLASS_ID: u32 = 0;
@@ -250,6 +252,16 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub fn JS_FreeRuntime(rt: *mut JSRuntime);
 }
+pub type JSRuntimeShutdownCallback = ::std::option::Option<
+    unsafe extern "C" fn(phase: ::std::os::raw::c_int, opaque: *mut ::std::os::raw::c_void),
+>;
+unsafe extern "C" {
+    pub fn JS_FreeRuntimeWithCallback(
+        rt: *mut JSRuntime,
+        callback: JSRuntimeShutdownCallback,
+        opaque: *mut ::std::os::raw::c_void,
+    );
+}
 unsafe extern "C" {
     pub fn JS_GetRuntimeOpaque(rt: *mut JSRuntime) -> *mut ::std::os::raw::c_void;
 }
@@ -430,6 +442,8 @@ pub struct JSMemoryUsage {
     pub fast_array_elements: i64,
     pub binary_object_count: i64,
     pub binary_object_size: i64,
+    pub dom_stub_count: i64,
+    pub dom_stub_size: i64,
 }
 unsafe extern "C" {
     pub fn JS_ComputeMemoryUsage(rt: *mut JSRuntime, s: *mut JSMemoryUsage);
@@ -618,6 +632,25 @@ unsafe extern "C" {
 }
 unsafe extern "C" {
     pub fn JS_GetClassID(v: JSValue) -> JSClassID;
+}
+unsafe extern "C" {
+    pub fn JS_NewDomStub(
+        ctx: *mut JSContext,
+        dom_ptr: *mut ::std::os::raw::c_void,
+        realm: *mut ::std::os::raw::c_void,
+    ) -> JSValue;
+}
+unsafe extern "C" {
+    pub fn JS_UnbindDomStub(ctx: *mut JSContext, obj: JSValue);
+}
+unsafe extern "C" {
+    pub fn JS_IsDomStub(v: JSValue) -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
+    pub fn JS_GetDomStubDomPtr(v: JSValue) -> *mut ::std::os::raw::c_void;
+}
+unsafe extern "C" {
+    pub fn JS_GetDomStubRealm(v: JSValue) -> *mut ::std::os::raw::c_void;
 }
 unsafe extern "C" {
     pub fn JS_NewClass(

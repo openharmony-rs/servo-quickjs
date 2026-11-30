@@ -5,9 +5,82 @@
 //! QuickJS-specific API for Servo's `js-quickjs` integration. These functions do not exist in
 //! SpiderMonkey's mozjs; Servo calls them only when built with `js-quickjs`.
 
-use crate::jsapi::JSObject;
+#![allow(non_snake_case)]
+
+use std::ffi::c_void;
+
+use crate::context::{JSContext, RawJSContext};
+use crate::jsapi::{JSClass, JSObject};
 
 pub use servo_quickjs as sys;
+
+/// Creates a DOM stub in the current realm and gives it ownership of the DOM node.
+///
+/// # Safety
+/// `dom_ptr` must point to a live Servo reflector with the interface class `clasp`.
+/// The class and reflector must remain valid for as long as the stub owns the node.
+pub unsafe fn JS_NewDomStub(
+    cx: &mut JSContext,
+    clasp: *const JSClass,
+    dom_ptr: *mut c_void,
+) -> *mut JSObject {
+    crate::engine::JS_NewDomStub(cx.raw_cx(), clasp, dom_ptr)
+}
+
+/// Detaches the DOM node and realm from a stub.
+///
+/// # Safety
+/// `obj` must be a live, bound stub in the runtime of `cx`. Its replacement object must
+/// have taken ownership of the node and acquired its own reference to the realm.
+pub unsafe fn JS_UnbindDomStub(cx: &mut JSContext, obj: *mut JSObject) {
+    crate::engine::JS_UnbindDomStub(cx.raw_cx(), obj)
+}
+
+/// Whether `obj` is a DOM stub.
+///
+/// # Safety
+/// `obj` must be null or a live QuickJS object or stub on the current thread.
+#[inline]
+pub unsafe fn JS_IsDomStub(obj: *mut JSObject) -> bool {
+    crate::engine::JS_IsDomStub(obj)
+}
+
+/// Returns the DOM node owned by a stub, or null if it has been unbound.
+///
+/// # Safety
+/// `obj` must be a live DOM stub on the current thread.
+pub unsafe fn JS_GetDomStubDomPtr(obj: *mut JSObject) -> *mut c_void {
+    crate::engine::JS_GetDomStubDomPtr(obj)
+}
+
+/// Returns the total reference count of a stub.
+///
+/// # Safety
+/// `stub` must be a live DOM stub on the current thread.
+pub unsafe fn JS_GetDomStubRefCount(stub: *mut JSObject) -> i32 {
+    crate::engine::JS_GetDomStubRefCount(stub)
+}
+
+/// Returns the number of autorelease-pool references to a stub.
+///
+/// # Safety
+/// `stub` must be a live DOM stub of the current runtime.
+pub unsafe fn JS_GetDomStubPoolRefCount(stub: *mut JSObject) -> u32 {
+    crate::engine::JS_GetDomStubPoolRefCount(stub)
+}
+
+/// Writes the realm's global object and context to the output pointers.
+///
+/// # Safety
+/// `stub` must be a live, bound DOM stub on the current thread. Both output pointers
+/// must be valid for writes. The outputs are borrowed and must stay alive while used.
+pub unsafe fn JS_GetDomStubInfo(
+    stub: *mut JSObject,
+    global: *mut *mut JSObject,
+    cx: *mut *mut RawJSContext,
+) {
+    crate::engine::JS_GetDomStubInfo(stub, global, cx)
+}
 
 /// Adds a reference to `obj` (a counted edge, e.g. Servo's `Dom<T>`).
 ///
@@ -18,6 +91,15 @@ pub unsafe fn retain_object(obj: *mut JSObject) {
     crate::engine::retain_object(obj)
 }
 
+/// Adds `count` references to `obj` at once.
+///
+/// # Safety
+/// `obj` must be a live object of the current thread's runtime.
+#[inline]
+pub unsafe fn retain_object_count(obj: *mut JSObject, count: u32) {
+    crate::engine::retain_object_count(obj, count)
+}
+
 /// Drops a reference added by `retain_object`.
 ///
 /// # Safety
@@ -25,6 +107,18 @@ pub unsafe fn retain_object(obj: *mut JSObject) {
 #[inline]
 pub unsafe fn release_object(obj: *mut JSObject) {
     crate::engine::release_object(obj)
+}
+
+/// Drops `count` references from a `JSDomStub`.
+///
+/// # Safety
+/// `obj` must be a live `JSDomStub` of the current thread's runtime, and the caller must own
+/// `count` references to it. The stub must already be unbound, or the caller must keep
+/// another reference alive across this call. Dropping the last reference to a bound stub
+/// can run the DOM object's finalizer synchronously.
+#[inline]
+pub unsafe fn release_dom_stub_count(obj: *mut JSObject, count: u32) {
+    crate::engine::release_dom_stub_count(obj, count)
 }
 
 /// Whether the current thread's runtime is alive. Destroying it frees every object, after which
@@ -38,6 +132,23 @@ pub fn runtime_alive() -> bool {
 /// when no raw JavaScript values are held on the stack.
 pub fn drain_autorelease_pool() {
     crate::engine::drain_current_pool()
+}
+
+/// Releases every value the pool holds, then runs a full GC as one operation.
+pub fn drain_pool_and_gc() {
+    crate::engine::drain_pool_and_gc()
+}
+
+/// Appends one row with the current thread's runtime memory usage to the CSV selected by
+/// `SERVO_MEMORY_STATS_PATH`. Does nothing when the environment variable is not set (the CSV is
+/// opt-in) or when there is no live runtime. See `engine::append_memory_stats` for the columns
+/// and the `t_ms` definition; `JS_DestroyContext` also calls it, before and after it drains the
+/// pool.
+#[doc(hidden)]
+pub fn append_memory_stats() {
+    if let Some(cx) = crate::engine::try_current() {
+        crate::engine::append_memory_stats(cx);
+    }
 }
 
 /// Releases, when it is dropped, what the autorelease pool took while it was alive: the values
@@ -102,8 +213,65 @@ pub fn autorelease_pool_len() -> usize {
     crate::engine::current().pool.len()
 }
 
+/// Bytes occupied by the values kept alive by the autorelease pool:
+/// `autorelease_pool_len() * size_of::<JSValue>()` (16 bytes on 64-bit).
+pub fn autorelease_pool_size() -> usize {
+    autorelease_pool_len() * std::mem::size_of::<sys::JSValue>()
+}
+
 /// The number of realms of the current thread's runtime that have not been freed yet.
 #[doc(hidden)]
 pub fn realm_count() -> usize {
     crate::engine::all_realms().len()
+}
+
+/// The number of live DOM stubs and the bytes they occupy (each counted as `sizeof(JSDomStub)`;
+/// allocation headers are not included), or `(0, 0)` when the current thread has no live
+/// runtime. A stub is a lazy-binding placeholder before it is materialized, so this complements
+/// `GetGCHeapUsage` for measuring the lazy-binding overhead.
+#[doc(hidden)]
+pub fn dom_stub_usage() -> (usize, usize) {
+    match crate::engine::try_current() {
+        // SAFETY: `cx` is the live runtime of this thread.
+        Some(cx) => unsafe { crate::engine::dom_stub_usage(cx) },
+        None => (0, 0),
+    }
+}
+
+/// The number of live JSObjects and the bytes they occupy (each counted as `sizeof(JSObject)`;
+/// property storage, shapes and strings are not included), or `(0, 0)` when the current thread
+/// has no live runtime. JSDomStubs are not JSObjects; use `dom_stub_usage` for those.
+#[doc(hidden)]
+pub fn obj_usage() -> (usize, usize) {
+    match crate::engine::try_current() {
+        // SAFETY: `cx` is the live runtime of this thread.
+        Some(cx) => unsafe { crate::engine::obj_usage(cx) },
+        None => (0, 0),
+    }
+}
+
+/// The live JSObject and DOM stub counts and byte sizes, in the order
+/// `(obj_count, obj_size, dom_stub_count, dom_stub_size)`, or all zeroes when the current
+/// thread has no live runtime.
+///
+/// Every value comes from one `JS_ComputeMemoryUsage` walk, so calling this once is cheaper
+/// than `obj_usage()` plus `dom_stub_usage()`, each of which walks the whole GC object list.
+/// Sizes follow the same rules as those functions: one `sizeof(JSObject)` per object and one
+/// `sizeof(JSDomStub)` per stub, with no allocation headers, property storage, shapes or
+/// strings.
+#[doc(hidden)]
+pub fn memory_usage() -> (usize, usize, usize, usize) {
+    match crate::engine::try_current() {
+        // SAFETY: `cx` is the live runtime of this thread.
+        Some(cx) => {
+            let usage = unsafe { crate::engine::memory_usage(cx) };
+            (
+                usage.obj_count as usize,
+                usage.obj_size as usize,
+                usage.dom_stub_count as usize,
+                usage.dom_stub_size as usize,
+            )
+        }
+        None => (0, 0, 0, 0),
+    }
 }
