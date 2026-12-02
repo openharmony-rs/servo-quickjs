@@ -96,8 +96,29 @@ pub(crate) fn new_class_id() -> q::JSClassID {
     })
 }
 
+const CLASS_ID_CACHE_SIZE: usize = 256;
+
+thread_local! {
+    /// Recent `class_id` results of this thread, by class address: a direct-mapped cache in front
+    /// of the process-wide registry, whose lock and hash lookup every object of a `JSClass` paid.
+    static CLASS_ID_CACHE: [Cell<(usize, q::JSClassID)>; CLASS_ID_CACHE_SIZE] =
+        const { [const { Cell::new((0, 0)) }; CLASS_ID_CACHE_SIZE] };
+}
+
 /// The QuickJS class for `clasp`, registered in `rt` on first use.
 pub(crate) unsafe fn class_id(rt: *mut q::JSRuntime, clasp: *const root::JSClass) -> q::JSClassID {
+    let slot = (clasp as usize >> 4) % CLASS_ID_CACHE_SIZE;
+    let (cached, id) = CLASS_ID_CACHE.with(|c| c[slot].get());
+    if cached == clasp as usize && q::JS_IsRegisteredClass(rt, id) != 0 {
+        return id;
+    }
+    let id = class_id_slow(rt, clasp);
+    CLASS_ID_CACHE.with(|c| c[slot].set((clasp as usize, id)));
+    id
+}
+
+#[cold]
+unsafe fn class_id_slow(rt: *mut q::JSRuntime, clasp: *const root::JSClass) -> q::JSClassID {
     let id = with_registry(|r| {
         *r.by_clasp.entry(clasp as usize).or_insert_with(|| {
             let mut id = 0;
