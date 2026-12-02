@@ -18,18 +18,20 @@ use mozjs::jsapi::{
     self, GCReason, JSObject, OnNewGlobalHookOption, SetWindowProxy, SetWindowProxyClass, Value,
 };
 use mozjs::jsval::{JSVal, ObjectValue, UndefinedValue};
-use mozjs::offthread::compile_to_stencil_offthread;
+use mozjs::offthread::{FrontendContext, compile_to_stencil_offthread};
 use mozjs::realm::AutoRealm;
 use mozjs::rooted;
 use mozjs::rust::wrappers2::{
-    ClearKeptObjects, Compile, CompileFunction, CompileModule, CompileModule1, Evaluate,
-    InstantiateGlobalStencil, JS_DefineDebuggerObject, JS_ExecuteScript, JS_NewGlobalObject,
-    JS_SetNativeStackQuota, JS_SetProperty, ModuleEvaluate, ModuleLink, JS_GC,
+    ClearKeptObjects, Compile, CompileFunction, CompileModule, CompileModule1,
+    Evaluate, InstantiateGlobalStencil, InstantiateModuleStencil, JS_DefineDebuggerObject,
+    JS_ExecuteScript, JS_NewGlobalObject, JS_SetNativeStackQuota, JS_SetProperty, ModuleEvaluate,
+    ModuleLink, JS_GC,
 };
+use mozjs::jsapi::CompileModuleScriptToStencil2;
 use mozjs::rust::{
     evaluate_script, transform_str_to_source_text, transform_u16_to_source_text,
     CompileOptionsWrapper, EnvironmentChain, HandleObject as SafeHandleObject, JSEngine,
-    JSEngineHandle, RealmOptions, Runtime, SIMPLE_GLOBAL_CLASS,
+    JSEngineHandle, OwningCompileOptionsWrapper, RealmOptions, Runtime, SIMPLE_GLOBAL_CLASS,
 };
 
 fn engine() -> JSEngineHandle {
@@ -608,12 +610,38 @@ fn new_scripts_of_other_compile_paths() {
                 result.storage.as_mut_ptr(),
             )
             .is_null());
+
+            // A module compiled to a stencil with a frontend context is reported like a module
+            // compiled here, and keeps its sourceURL.
+            let mut options =
+                CompileOptionsWrapper::new(cx, c"https://example.com/off-thread-module.js".to_owned(), 1);
+            options.set_introduction_type(c"importedModule");
+            let fc = FrontendContext::new();
+            let owning = OwningCompileOptionsWrapper::new_for_fc(&fc, options.ptr);
+            let module_stencil = CompileModuleScriptToStencil2(
+                *fc,
+                owning.read_only(),
+                &mut transform_str_to_source_text(
+                    "export const offThreadModule = 1; //# sourceURL=https://example.com/off-thread-module.js",
+                ),
+            )
+            .mRawPtr;
+            assert!(!module_stencil.is_null());
+            let instantiate_options = (&owning).into();
+            let module = InstantiateModuleStencil(
+                cx,
+                &instantiate_options,
+                module_stencil,
+                ptr::null_mut(),
+            );
+            assert!(!module.is_null());
+            jsapi::StencilRelease(module_stencil);
         }
         check(
             cx,
             global,
             "
-            assertEq(scripts.length, 5, 'event handler, UTF-16 script twice, module, stencil');
+            assertEq(scripts.length, 6, 'event handler, UTF-16 script twice, module, script stencil, module stencil');
             assertEq(scripts[0].source.introductionType, 'eventHandler', 'event handler');
             assertEq(scripts[0].source.text, 'return 1; //# sourceURL=http://handler/', 'its text');
             assertEq(scripts[1].source.text, 'var u = 16;', 'UTF-16 text');
@@ -621,6 +649,10 @@ fn new_scripts_of_other_compile_paths() {
             assertEq(scripts[4].source.text, 'var o = 1;', 'text of a stencil');
             assertEq(scripts[4].source.url, 'https://example.com/off-thread.js', 'its url');
             assertEq(scripts[4].source.introductionType, 'srcScript', 'its introduction type');
+            assertEq(scripts[5].source.text, 'export const offThreadModule = 1; //# sourceURL=https://example.com/off-thread-module.js', 'module stencil text');
+            assertEq(scripts[5].source.url, 'https://example.com/off-thread-module.js', 'its url');
+            assertEq(scripts[5].source.introductionType, 'importedModule', 'its introduction type');
+            assertEq(scripts[5].source.displayURL, 'https://example.com/off-thread-module.js', 'its sourceURL');
             assertEq(debuggee.u, 16, 'the script ran');
             ",
         );
@@ -631,8 +663,8 @@ fn new_scripts_of_other_compile_paths() {
         check(
             cx,
             other_global,
-            "assertEq(scripts.length, 5, 'the other emulation sees them too');
-             assertEq(new Set(scripts.map(s => s.source.id)).size, 5, 'one source each');",
+            "assertEq(scripts.length, 6, 'the other emulation sees them too');
+             assertEq(new Set(scripts.map(s => s.source.id)).size, 6, 'one source each');",
         );
     });
 }

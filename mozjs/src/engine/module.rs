@@ -20,20 +20,20 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::ffi::{c_char, c_int, c_void, CStr};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::marker::PhantomData;
 use std::ptr;
 use std::sync::OnceLock;
 
 use servo_quickjs as q;
 
-use super::eval::{options, padded, source_buffer, units, utf16_source, CompileOptions};
-use super::{adopt_object, obj_val, val_obj, Cx, RealmData};
+use super::eval::{CompileOptions, options, padded, source_buffer, units, utf16_source};
+use super::{Cx, RealmData, adopt_object, obj_val, val_obj};
 use crate::sys::jsapi as root;
 use crate::sys::jsval::JSVal;
 
 #[derive(Clone, Copy, PartialEq)]
-enum ModuleKind {
+pub(crate) enum ModuleKind {
     JavaScript,
     /// A synthetic module whose only export is `default` (JSON, CSS and text modules); the value
     /// is kept in the `JSModuleDef`'s private value until evaluation.
@@ -258,7 +258,11 @@ unsafe extern "C" fn state_gc_mark(rt: *mut q::JSRuntime, val: q::JSValue, mark:
 }
 
 /// A module record for `module` (a reference the caller owns), retained by the pool.
-unsafe fn new_module_object(cx: &Cx, module: q::JSValue, kind: ModuleKind) -> *mut root::JSObject {
+pub(crate) unsafe fn new_module_object(
+    cx: &Cx,
+    module: q::JSValue,
+    kind: ModuleKind,
+) -> *mut root::JSObject {
     let class = classes(cx.rt).module;
     let obj = q::JS_NewObjectProtoClass(cx.qctx(), q::JS_NULL, class);
     if obj.tag() == q::JS_TAG_EXCEPTION {

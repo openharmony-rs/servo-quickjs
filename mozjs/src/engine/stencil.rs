@@ -2,35 +2,47 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! Stencils and off-thread compilation of global scripts.
+//! Stencils and off-thread compilation of scripts and modules.
 //!
-//! A stencil is a global script compiled to QuickJS bytecode, which any runtime can instantiate
-//! (patch Q50). A frontend context compiles with a QuickJS runtime of its own, created and freed
-//! by each compilation, so that it can compile on any thread. When compiling fails, the frontend
-//! context keeps the source, and `ConvertFrontendErrorsToRuntimeErrors` compiles it again in the
-//! caller's runtime, which throws the error a compilation there would have thrown.
+//! A stencil is a classic script or a JavaScript module compiled to QuickJS bytecode, which any
+//! runtime can instantiate (patch Q50 for scripts and Q53 for modules; both are written and read
+//! by `JS_WriteObject`'s bytecode support). A frontend context compiles with a QuickJS runtime of
+//! its own, created and freed by each compilation, so that it can compile on any thread. When
+//! compiling fails, the frontend context keeps the source, and
+//! `ConvertFrontendErrorsToRuntimeErrors` compiles it again in the caller's runtime, which throws
+//! the error a compilation there would have thrown.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::ptr;
 use std::sync::atomic::{fence, AtomicUsize, Ordering};
 
 use servo_quickjs as q;
 
-#[cfg(qjs_debugger)]
-use super::eval::units;
 use super::eval::{eval, options, source_buffer, CompileOptions};
 use super::exception::throw_error;
 use super::Cx;
 use crate::sys::jsapi as root;
 
+/// The kind of code a stencil holds, so that instantiating it with the matching entry point
+/// works and the mismatched one fails.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum StencilKind {
+    GlobalScript,
+    Module,
+}
+
 /// What a `JS::Stencil*` points to. Immutable apart from its count, so any thread can hold it.
 struct Stencil {
     refs: AtomicUsize,
     bytecode: Box<[u8]>,
+    kind: StencilKind,
     muted_errors: bool,
-    /// What debuggers are told about the script when it is instantiated.
+    /// What debuggers are told about the script when it is instantiated. A decoded stencil has
+    /// no source text, so it is instantiated directly from bytecode.
     #[cfg(qjs_debugger)]
-    source: ScriptSource,
+    source: Option<ScriptSource>,
 }
 
 #[cfg(qjs_debugger)]
@@ -39,6 +51,18 @@ struct ScriptSource {
     lineno: u32,
     text: Box<[u8]>,
     introduction_type: Option<&'static CStr>,
+}
+
+/// The stencil whose delazifications a script or a module is collecting. QuickJS has no lazy
+/// compilation, so this relates the caller's stencil to the script without adding delazifications.
+struct DelazificationCollection {
+    stencil: *mut root::JS::Stencil,
+}
+
+thread_local! {
+    /// Keyed by the `JSScript` or module record whose source is collecting delazifications.
+    static DELAZIFICATIONS: RefCell<HashMap<usize, DelazificationCollection>> =
+        RefCell::new(HashMap::new());
 }
 
 /// What a `JS::FrontendContext*` points to.
@@ -54,6 +78,9 @@ struct FrontendContext {
 struct FailedCompilation {
     /// The source as `eval` takes it.
     source: Vec<u8>,
+    /// Whether the source was a module: compiling it again as a script could accept code a module
+    /// rejects, such as `import`.
+    kind: StencilKind,
     /// The type and message of what the compilation threw, for when compiling again succeeds, as
     /// on a larger stack.
     error: (root::JSExnType, String),
@@ -104,52 +131,237 @@ pub(crate) unsafe fn DeleteOwningCompileOptions(opts: *mut root::JS::OwningCompi
     drop(Box::from_raw(opts as *mut CompileOptions));
 }
 
+/// Compiles a global script to a stencil in the frontend context's own runtime, recording the
+/// source in `fc` when compiling fails.
 pub(crate) unsafe fn CompileGlobalScriptToStencil_C(
     fc: *mut root::JS::FrontendContext,
     options: *const root::JS::ReadOnlyCompileOptions,
     srcBuf: *mut root::JS::SourceText<root::mozilla::Utf8Unit>,
     out_stencil: *mut root::already_AddRefed<root::JS::Stencil>,
 ) {
-    let fc = &mut *(fc as *mut FrontendContext);
-    let options = self::options(options);
-    let source = source_buffer(
-        options.base.lineno,
+    let stencil = compile_utf8_to_stencil(
+        fc,
+        options,
+        (*srcBuf).units_ as *const u8,
+        (*srcBuf).length_ as usize,
+        StencilKind::GlobalScript,
         (*srcBuf).units_ as *const u8,
         (*srcBuf).length_ as usize,
     );
-    fc.failed = None;
-    let stencil = match compile(fc.stack_quota, options, &source) {
-        Ok(bytecode) => Box::into_raw(Box::new(Stencil {
-            refs: AtomicUsize::new(1),
-            bytecode,
-            muted_errors: options.base._base.mutedErrors_,
-            #[cfg(qjs_debugger)]
-            source: ScriptSource {
-                url: options.filename.clone(),
-                lineno: options.base.lineno,
-                text: units(srcBuf).into(),
-                // Introduction types are static strings.
-                introduction_type: (!options.base._base.introductionType.is_null())
-                    .then(|| CStr::from_ptr(options.base._base.introductionType)),
-            },
-        })) as *mut root::JS::Stencil,
-        Err(error) => {
-            fc.failed = Some(FailedCompilation { source, error });
-            ptr::null_mut()
-        }
-    };
     *out_stencil = root::already_AddRefed {
         _phantom_0: std::marker::PhantomData,
         mRawPtr: stencil,
     };
 }
 
+/// Compiles UTF-8 source in the frontend context's runtime. `text_*` is the source a debugger is
+/// told about (the same bytes for UTF-8, the re-encoded source for UTF-16).
+unsafe fn compile_utf8_to_stencil(
+    fc: *mut root::JS::FrontendContext,
+    options: *const root::JS::ReadOnlyCompileOptions,
+    units: *const u8,
+    len: usize,
+    kind: StencilKind,
+    #[cfg_attr(not(qjs_debugger), allow(unused_variables))]
+    text: *const u8,
+    #[cfg_attr(not(qjs_debugger), allow(unused_variables))]
+    text_len: usize,
+) -> *mut root::JS::Stencil {
+    let fc = &mut *(fc as *mut FrontendContext);
+    let options = self::options(options);
+    let source = source_buffer(options.base.lineno, units, len);
+    fc.failed = None;
+    match compile(fc.stack_quota, options, &source, kind) {
+        Ok(bytecode) => Box::into_raw(Box::new(Stencil {
+            refs: AtomicUsize::new(1),
+            bytecode,
+            kind,
+            muted_errors: options.base._base.mutedErrors_,
+            #[cfg(qjs_debugger)]
+            source: Some(ScriptSource {
+                url: options.filename.clone(),
+                lineno: options.base.lineno,
+                text: slice_or_empty(text, text_len).into(),
+                // Introduction types are static strings.
+                introduction_type: (!options.base._base.introductionType.is_null())
+                    .then(|| CStr::from_ptr(options.base._base.introductionType)),
+            }),
+        })) as *mut root::JS::Stencil,
+        Err(error) => {
+            fc.failed = Some(FailedCompilation {
+                source,
+                kind,
+                error,
+            });
+            ptr::null_mut()
+        }
+    }
+}
+
+#[cfg(qjs_debugger)]
+unsafe fn slice_or_empty<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
+    if len == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(ptr, len)
+    }
+}
+
+/// `CompileGlobalScriptToStencil`: compiling with a context rather than a frontend context runs on
+/// the calling thread, with no stack quota of its own.
+pub(crate) unsafe fn CompileGlobalScriptToStencil(
+    cx: *mut root::JSContext,
+    options: *const root::JS::ReadOnlyCompileOptions,
+    srcBuf: *mut root::JS::SourceText<root::mozilla::Utf8Unit>,
+) -> root::already_AddRefed<root::JS::Stencil> {
+    compile_with_context(
+        cx,
+        options,
+        (*srcBuf).units_ as *const u8,
+        (*srcBuf).length_ as usize,
+        StencilKind::GlobalScript,
+    )
+}
+
+pub(crate) unsafe fn CompileGlobalScriptToStencil1(
+    cx: *mut root::JSContext,
+    options: *const root::JS::ReadOnlyCompileOptions,
+    srcBuf: *mut root::JS::SourceText<u16>,
+) -> root::already_AddRefed<root::JS::Stencil> {
+    compile_utf16_with_context(cx, options, srcBuf, StencilKind::GlobalScript)
+}
+
+pub(crate) unsafe fn CompileModuleScriptToStencil(
+    cx: *mut root::JSContext,
+    options: *const root::JS::ReadOnlyCompileOptions,
+    srcBuf: *mut root::JS::SourceText<root::mozilla::Utf8Unit>,
+) -> root::already_AddRefed<root::JS::Stencil> {
+    compile_with_context(
+        cx,
+        options,
+        (*srcBuf).units_ as *const u8,
+        (*srcBuf).length_ as usize,
+        StencilKind::Module,
+    )
+}
+
+pub(crate) unsafe fn CompileModuleScriptToStencil1(
+    cx: *mut root::JSContext,
+    options: *const root::JS::ReadOnlyCompileOptions,
+    srcBuf: *mut root::JS::SourceText<u16>,
+) -> root::already_AddRefed<root::JS::Stencil> {
+    compile_utf16_with_context(cx, options, srcBuf, StencilKind::Module)
+}
+
+pub(crate) unsafe fn CompileModuleScriptToStencil2(
+    fc: *mut root::JS::FrontendContext,
+    options: *const root::JS::ReadOnlyCompileOptions,
+    srcBuf: *mut root::JS::SourceText<root::mozilla::Utf8Unit>,
+) -> root::already_AddRefed<root::JS::Stencil> {
+    let stencil = compile_utf8_to_stencil(
+        fc,
+        options,
+        (*srcBuf).units_ as *const u8,
+        (*srcBuf).length_ as usize,
+        StencilKind::Module,
+        (*srcBuf).units_ as *const u8,
+        (*srcBuf).length_ as usize,
+    );
+    root::already_AddRefed {
+        _phantom_0: std::marker::PhantomData,
+        mRawPtr: stencil,
+    }
+}
+
+pub(crate) unsafe fn CompileModuleScriptToStencil3(
+    fc: *mut root::JS::FrontendContext,
+    options: *const root::JS::ReadOnlyCompileOptions,
+    srcBuf: *mut root::JS::SourceText<u16>,
+) -> root::already_AddRefed<root::JS::Stencil> {
+    let text = super::eval::utf16_source(srcBuf);
+    let stencil = compile_utf8_to_stencil(
+        fc,
+        options,
+        text.as_ptr(),
+        text.len(),
+        StencilKind::Module,
+        text.as_ptr(),
+        text.len(),
+    );
+    root::already_AddRefed {
+        _phantom_0: std::marker::PhantomData,
+        mRawPtr: stencil,
+    }
+}
+
+/// Compilation with a context: there is no frontend context to record failures in, so the error
+/// is thrown in `cx`, as a failed `JS_Eval` in it would.
+unsafe fn compile_with_context(
+    cx: *mut root::JSContext,
+    options: *const root::JS::ReadOnlyCompileOptions,
+    units: *const u8,
+    len: usize,
+    kind: StencilKind,
+) -> root::already_AddRefed<root::JS::Stencil> {
+    let fc = NewFrontendContext();
+    let stencil = compile_utf8_to_stencil(fc, options, units, len, kind, units, len);
+    let failed = (*(fc as *mut FrontendContext)).failed.take();
+    DestroyFrontendContext(fc);
+    if let Some(failed) = failed {
+        throw_compilation_error(cx, &failed);
+    }
+    root::already_AddRefed {
+        _phantom_0: std::marker::PhantomData,
+        mRawPtr: stencil,
+    }
+}
+
+/// UTF-16 source becomes UTF-8 for QuickJS, as `Evaluate` and `CompileModule` already do. A
+/// failure is thrown in `cx`, like `compile_with_context`.
+unsafe fn compile_utf16_with_context(
+    cx: *mut root::JSContext,
+    options: *const root::JS::ReadOnlyCompileOptions,
+    srcBuf: *mut root::JS::SourceText<u16>,
+    kind: StencilKind,
+) -> root::already_AddRefed<root::JS::Stencil> {
+    let text = super::eval::utf16_source(srcBuf);
+    let fc = NewFrontendContext();
+    let stencil = compile_utf8_to_stencil(
+        fc,
+        options,
+        text.as_ptr(),
+        text.len(),
+        kind,
+        text.as_ptr(),
+        text.len(),
+    );
+    let failed = (*(fc as *mut FrontendContext)).failed.take();
+    DestroyFrontendContext(fc);
+    if let Some(failed) = failed {
+        throw_compilation_error(cx, &failed);
+    }
+    root::already_AddRefed {
+        _phantom_0: std::marker::PhantomData,
+        mRawPtr: stencil,
+    }
+}
+
+/// Throws a frontend compilation error in `cx`. Whether the error is a module's matters to a
+/// debugger's `onNewScript`, so `ConvertFrontendErrorsToRuntimeErrors` can compile its source with
+/// the same kind of code; a context compilation leaves no step to inspect them, and a module and a
+/// script reject the same syntax.
+unsafe fn throw_compilation_error(cx: *mut root::JSContext, failed: &FailedCompilation) {
+    let message = CString::new(failed.error.1.replace('\0', "")).unwrap_or_default();
+    throw_error(cx, failed.error.0, &message);
+}
+
 /// Compiles `source` in a runtime of its own, on the calling thread, to the bytecode of a global
-/// script, or to the type and message of the error compiling threw.
+/// script or module, or to the type and message of the error compiling threw.
 unsafe fn compile(
     stack_quota: usize,
     options: &CompileOptions,
     source: &[u8],
+    kind: StencilKind,
 ) -> Result<Box<[u8]>, (root::JSExnType, String)> {
     let out_of_memory = || {
         (
@@ -169,13 +381,12 @@ unsafe fn compile(
         if stack_quota > 0 {
             q::JS_SetMaxStackSize(rt, stack_quota);
         }
-        let flags = (q::JS_EVAL_TYPE_GLOBAL | q::JS_EVAL_FLAG_COMPILE_ONLY) as i32;
         let fun = q::JS_Eval(
             ctx,
             source.as_ptr() as *const c_char,
             source.len() - 1,
             options.filename.as_ptr(),
-            flags,
+            compile_flags(kind),
         );
         let result = if q::JS_IsException(fun) != 0 {
             Err(take_exception(ctx))
@@ -196,6 +407,18 @@ unsafe fn compile(
     };
     q::JS_FreeRuntime(rt);
     result
+}
+
+/// The `JS_Eval` flags for compiling code of `kind`. Modules keep their requests unresolved, as
+/// `CompileModule1` does: the instantiation links them through `JS_LinkModule` (patch Q7).
+fn compile_flags(kind: StencilKind) -> i32 {
+    match kind {
+        StencilKind::GlobalScript => (q::JS_EVAL_TYPE_GLOBAL | q::JS_EVAL_FLAG_COMPILE_ONLY) as i32,
+        StencilKind::Module => {
+            (q::JS_EVAL_TYPE_MODULE | q::JS_EVAL_FLAG_COMPILE_ONLY | q::JS_EVAL_FLAG_NO_RESOLVE)
+                as i32
+        }
+    }
 }
 
 /// Takes the pending exception of `ctx`: the type and message of an error, or an internal error
@@ -235,6 +458,207 @@ unsafe fn to_string(ctx: *mut q::JSContext, value: q::JSValue) -> Option<String>
     Some(string)
 }
 
+/// What `DecodeStencil` decodes: the bytes that `JS_WriteObject` wrote for a script or module.
+/// QJS's bytecode is accepted directly, and the kind is read from its root tag.
+pub(crate) unsafe fn DecodeStencil(
+    cx: *mut root::JSContext,
+    options: *const root::JS::ReadOnlyDecodeOptions,
+    range: *const root::JS::TranscodeRange,
+    stencilOut: *mut *mut root::JS::Stencil,
+) -> root::JS::TranscodeResult {
+    let _ = (cx, options);
+    decode_stencil(range, stencilOut)
+}
+
+pub(crate) unsafe fn DecodeStencil1(
+    fc: *mut root::JS::FrontendContext,
+    options: *const root::JS::ReadOnlyDecodeOptions,
+    range: *const root::JS::TranscodeRange,
+    stencilOut: *mut *mut root::JS::Stencil,
+) -> root::JS::TranscodeResult {
+    let _ = (fc, options);
+    decode_stencil(range, stencilOut)
+}
+
+/// Copies and validates a QuickJS bytecode buffer. The copy means a stencil never depends on the
+/// caller's buffer, even when `ReadOnlyDecodeOptions::borrowBuffer` is set.
+unsafe fn decode_stencil(
+    range: *const root::JS::TranscodeRange,
+    stencilOut: *mut *mut root::JS::Stencil,
+) -> root::JS::TranscodeResult {
+    if !stencilOut.is_null() {
+        *stencilOut = ptr::null_mut();
+    }
+    if range.is_null() || stencilOut.is_null() {
+        return root::JS::TranscodeResult::Failure_BadDecode;
+    }
+    let range = &*range;
+    let start = range.mStart.mPtr as usize;
+    let end = range.mEnd.mPtr as usize;
+    let len = match (range.mStart.mPtr.is_null(), range.mEnd.mPtr.is_null()) {
+        // An empty range may have null ends, but a non-empty range needs both.
+        (true, true) => 0,
+        (true, false) | (false, true) => return root::JS::TranscodeResult::Failure_BadDecode,
+        (false, false) if end >= start => end - start,
+        (false, false) => return root::JS::TranscodeResult::Failure_BadDecode,
+    };
+    let bytes = if len == 0 {
+        &[][..]
+    } else {
+        std::slice::from_raw_parts(range.mStart.mPtr as *const u8, len)
+    };
+    match decode_bytecode(bytes) {
+        Some(kind) => {
+            *stencilOut = Box::into_raw(Box::new(Stencil {
+                refs: AtomicUsize::new(1),
+                bytecode: bytes.into(),
+                kind,
+                muted_errors: false,
+                #[cfg(qjs_debugger)]
+                source: None,
+            })) as *mut root::JS::Stencil;
+            root::JS::TranscodeResult::Ok
+        }
+        None => root::JS::TranscodeResult::Failure_BadDecode,
+    }
+}
+
+/// Reads `bytes` in a temporary runtime to validate them, and returns the kind of code they
+/// hold. `JS_ReadObject` reports neither an exception nor the root tag without a runtime, and
+/// reading also rejects bytecode from a different QuickJS version.
+unsafe fn decode_bytecode(bytes: &[u8]) -> Option<StencilKind> {
+    let rt = q::JS_NewRuntime();
+    if rt.is_null() {
+        return None;
+    }
+    let ctx = q::JS_NewContext(rt);
+    let kind = if ctx.is_null() {
+        None
+    } else {
+        let value = q::JS_ReadObject(
+            ctx,
+            bytes.as_ptr(),
+            bytes.len(),
+            q::JS_READ_OBJ_BYTECODE as i32,
+        );
+        let kind = match value.tag() {
+            q::JS_TAG_FUNCTION_BYTECODE => Some(StencilKind::GlobalScript),
+            q::JS_TAG_MODULE => Some(StencilKind::Module),
+            _ => None,
+        };
+        if q::JS_IsException(value) != 0 {
+            q::JS_FreeValue(ctx, q::JS_GetException(ctx));
+        } else {
+            q::JS_FreeValue(ctx, value);
+        }
+        q::JS_FreeContext(ctx);
+        kind
+    };
+    q::JS_FreeRuntime(rt);
+    kind
+}
+
+/// Relates `key` to `stencil`, as SM's ScriptSourceObject does while collecting delazifications.
+/// QuickJS eagerly compiles every function, so there are no delazifications to add; the state
+/// exists for the API contract that Finish returns the stencil Start was given.
+unsafe fn start_collecting(
+    key: usize,
+    stencil: *mut root::JS::Stencil,
+    result: *mut root::JS::CollectDelazificationsResult,
+) {
+    if stencil.is_null() {
+        if !result.is_null() {
+            *result = root::JS::CollectDelazificationsResult::NotSupported;
+        }
+        return;
+    }
+    let already = DELAZIFICATIONS.with(|collections| {
+        let mut collections = collections.borrow_mut();
+        if collections.contains_key(&key) {
+            true
+        } else {
+            StencilAddRef(stencil);
+            collections.insert(key, DelazificationCollection { stencil });
+            false
+        }
+    });
+    if !result.is_null() {
+        *result = if already {
+            root::JS::CollectDelazificationsResult::AlreadyStarted
+        } else {
+            root::JS::CollectDelazificationsResult::NewlyStarted
+        };
+    }
+}
+
+unsafe fn finish_collecting(
+    cx: *mut root::JSContext,
+    key: usize,
+    stencilOut: *mut *mut root::JS::Stencil,
+) -> bool {
+    if !stencilOut.is_null() {
+        *stencilOut = ptr::null_mut();
+    }
+    let collection = DELAZIFICATIONS.with(|collections| collections.borrow_mut().remove(&key));
+    match collection {
+        Some(collection) => {
+            if !stencilOut.is_null() {
+                // Transfer the reference taken by Start.
+                *stencilOut = collection.stencil;
+            } else {
+                StencilRelease(collection.stencil);
+            }
+            true
+        }
+        None => {
+            if !cx.is_null() {
+                throw_error(
+                    cx,
+                    root::JSExnType::JSEXN_ERR,
+                    c"Not collecting delazifications",
+                );
+            }
+            false
+        }
+    }
+}
+
+pub(crate) unsafe fn StartCollectingDelazifications(
+    _cx: *mut root::JSContext,
+    script: root::JS::Handle<*mut root::JSScript>,
+    stencil: *mut root::JS::Stencil,
+    result: *mut root::JS::CollectDelazificationsResult,
+) -> bool {
+    start_collecting((*script.ptr) as usize, stencil, result);
+    true
+}
+
+pub(crate) unsafe fn StartCollectingDelazifications1(
+    _cx: *mut root::JSContext,
+    module: root::JS::Handle<*mut root::JSObject>,
+    stencil: *mut root::JS::Stencil,
+    result: *mut root::JS::CollectDelazificationsResult,
+) -> bool {
+    start_collecting((*module.ptr) as usize, stencil, result);
+    true
+}
+
+pub(crate) unsafe fn FinishCollectingDelazifications(
+    cx: *mut root::JSContext,
+    script: root::JS::Handle<*mut root::JSScript>,
+    stencilOut: *mut *mut root::JS::Stencil,
+) -> bool {
+    finish_collecting(cx, (*script.ptr) as usize, stencilOut)
+}
+
+pub(crate) unsafe fn FinishCollectingDelazifications1(
+    cx: *mut root::JSContext,
+    module: root::JS::Handle<*mut root::JSObject>,
+    stencilOut: *mut *mut root::JS::Stencil,
+) -> bool {
+    finish_collecting(cx, (*module.ptr) as usize, stencilOut)
+}
+
 pub(crate) unsafe fn PrepareForInstantiate(
     fc: *mut root::JS::FrontendContext,
     stencil: *mut root::JS::Stencil,
@@ -253,6 +677,10 @@ pub(crate) unsafe fn InstantiateGlobalStencil(
     let _ = (options, storage);
     let cx = Cx::from_raw(cx);
     let stencil = &*(stencil as *const Stencil);
+    if stencil.kind != StencilKind::GlobalScript {
+        q::JS_ThrowTypeError(cx.qctx(), c"stencil is not a global script".as_ptr());
+        return ptr::null_mut();
+    }
     let flags = if stencil.muted_errors {
         q::JS_EVAL_FLAG_MUTED_ERRORS as i32
     } else {
@@ -270,12 +698,57 @@ pub(crate) unsafe fn InstantiateGlobalStencil(
     cx.adopt(script).asBits_ as usize as *mut root::JSScript
 }
 
+/// Instantiates the module of a stencil in the calling realm: the module record QuickJS reads from
+/// the stencil's bytecode with its own [[ScriptOrModule]] record (patch Q53), linked later through
+/// `JS_LinkModule` (patch Q7). With a debugger, the module is compiled again from its source, as a
+/// script is, so that it has SpiderMonkey's statement positions and sourceURL.
+pub(crate) unsafe fn InstantiateModuleStencil(
+    cx: *mut root::JSContext,
+    options: *const root::JS::InstantiateOptions,
+    stencil: *mut root::JS::Stencil,
+    storage: *mut root::JS::InstantiationStorage,
+) -> *mut root::JSObject {
+    let _ = (options, storage);
+    let cx = Cx::from_raw(cx);
+    let stencil = &*(stencil as *const Stencil);
+    if stencil.kind != StencilKind::Module {
+        q::JS_ThrowTypeError(cx.qctx(), c"stencil is not a module".as_ptr());
+        return ptr::null_mut();
+    }
+    let flags = if stencil.muted_errors {
+        q::JS_EVAL_FLAG_MUTED_ERRORS as i32
+    } else {
+        0
+    };
+    #[cfg(qjs_debugger)]
+    if cx.debugger.is_active() {
+        let module = instantiate_module_for_debuggers(cx, stencil, flags);
+        if module.is_null() {
+            return ptr::null_mut();
+        }
+        return module;
+    }
+    let bytecode = &stencil.bytecode;
+    let module = q::JS_ReadModule(cx.qctx(), bytecode.as_ptr(), bytecode.len(), flags);
+    if q::JS_IsException(module) != 0 {
+        return ptr::null_mut();
+    }
+    super::module::new_module_object(cx, module, super::module::ModuleKind::JavaScript)
+}
+
 /// Instantiates the script of a stencil while a debugger is active, which is told about it. The
 /// parser records statement positions and sourceURL directives for debuggers only while they are
 /// active, so the script is compiled again from its source.
 #[cfg(qjs_debugger)]
 unsafe fn instantiate_for_debuggers(cx: &Cx, stencil: &Stencil, flags: i32) -> *mut root::JSScript {
-    let source = &stencil.source;
+    let Some(source) = &stencil.source else {
+        let bytecode = &stencil.bytecode;
+        let script = q::JS_ReadScript(cx.qctx(), bytecode.as_ptr(), bytecode.len(), flags);
+        if q::JS_IsException(script) != 0 {
+            return ptr::null_mut();
+        }
+        return cx.adopt(script).asBits_ as usize as *mut root::JSScript;
+    };
     let buf = source_buffer(source.lineno, source.text.as_ptr(), source.text.len());
     let mut script = q::JS_Eval(
         cx.qctx(),
@@ -310,6 +783,61 @@ unsafe fn instantiate_for_debuggers(cx: &Cx, stencil: &Stencil, flags: i32) -> *
     cx.adopt(script).asBits_ as usize as *mut root::JSScript
 }
 
+/// Instantiates a module stencil while a debugger is active. As for a global script, the parser
+/// gathered positions and the sourceURL only when it compiled while a debugger was active, so the
+/// module is compiled again from the kept source.
+#[cfg(qjs_debugger)]
+unsafe fn instantiate_module_for_debuggers(
+    cx: &Cx,
+    stencil: &Stencil,
+    flags: i32,
+) -> *mut root::JSObject {
+    let Some(source) = &stencil.source else {
+        let bytecode = &stencil.bytecode;
+        let module = q::JS_ReadModule(cx.qctx(), bytecode.as_ptr(), bytecode.len(), flags);
+        if module.tag() == q::JS_TAG_EXCEPTION {
+            return ptr::null_mut();
+        }
+        return super::module::new_module_object(cx, module, super::module::ModuleKind::JavaScript);
+    };
+    let buf = source_buffer(source.lineno, source.text.as_ptr(), source.text.len());
+    let mut module = q::JS_Eval(
+        cx.qctx(),
+        buf.as_ptr() as *const c_char,
+        buf.len() - 1,
+        source.url.as_ptr(),
+        flags |
+            (q::JS_EVAL_TYPE_MODULE | q::JS_EVAL_FLAG_COMPILE_ONLY | q::JS_EVAL_FLAG_NO_RESOLVE)
+                as i32,
+    );
+    if module.tag() == q::JS_TAG_EXCEPTION {
+        // Compiling here can fail where the compiling thread succeeded, with less stack left: the
+        // bytecode then, with QuickJS's positions.
+        q::JS_FreeValue(cx.qctx(), q::JS_GetException(cx.qctx()));
+        let bytecode = &stencil.bytecode;
+        module = q::JS_ReadModule(cx.qctx(), bytecode.as_ptr(), bytecode.len(), flags);
+        if module.tag() == q::JS_TAG_EXCEPTION {
+            return ptr::null_mut();
+        }
+    }
+    let code = q::JS_GetModuleScript(cx.qctx(), module.ptr() as *mut q::JSModuleDef);
+    if code.tag() == q::JS_TAG_FUNCTION_BYTECODE {
+        if super::new_script(
+            cx,
+            code,
+            &source.url,
+            &source.text,
+            source.introduction_type.map_or(ptr::null(), CStr::as_ptr),
+            source.lineno,
+        ) < 0
+        {
+            super::reinterrupt(cx, cx.qctx());
+        }
+        q::JS_FreeValue(cx.qctx(), code);
+    }
+    super::module::new_module_object(cx, module, super::module::ModuleKind::JavaScript)
+}
+
 /// Throws the error of the frontend context's failed compilation: compiles its source again in
 /// `cx`'s runtime, which throws what a compilation there throws, or throws the first
 /// compilation's error if this one succeeds. Returns true: an error is pending either way.
@@ -324,7 +852,7 @@ pub(crate) unsafe fn ConvertFrontendErrorsToRuntimeErrors(
     let raw_cx = cx;
     let cx = Cx::from_raw(cx);
     let options = self::options(options);
-    let flags = (q::JS_EVAL_TYPE_GLOBAL | q::JS_EVAL_FLAG_COMPILE_ONLY) as i32;
+    let flags = compile_flags(failed.kind);
     let script = eval(cx, options, &failed.source, flags);
     if q::JS_IsException(script) == 0 {
         q::JS_FreeValue(cx.qctx(), script);

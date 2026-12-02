@@ -10,7 +10,7 @@ use std::ptr;
 use servo_quickjs as q;
 
 use super::class::new_function;
-use super::{obj_val, Cx};
+use super::{Cx, obj_val};
 use crate::sys::jsapi as root;
 use crate::sys::jsval::JSVal;
 
@@ -1008,6 +1008,20 @@ pub(crate) unsafe fn JS_DefineFunction(
 ) -> *mut root::JSFunction {
     let cx = Cx::from_raw(cx);
     let atom = Atom::from_cstr(cx, name);
+    define_function(cx, *obj.ptr, atom.atom, call, ptr::null(), nargs, attrs)
+}
+
+pub(crate) unsafe fn JS_DefineUCFunction(
+    cx: *mut root::JSContext,
+    obj: root::JS::Handle<*mut root::JSObject>,
+    name: *const u16,
+    namelen: usize,
+    call: root::JSNative,
+    nargs: ::std::os::raw::c_uint,
+    attrs: ::std::os::raw::c_uint,
+) -> *mut root::JSFunction {
+    let cx = Cx::from_raw(cx);
+    let atom = Atom::from_utf16(cx, name, namelen);
     define_function(cx, *obj.ptr, atom.atom, call, ptr::null(), nargs, attrs)
 }
 
