@@ -815,6 +815,17 @@ pub(crate) unsafe fn new_script(
     })
 }
 
+/// Notifies every installed debugger emulation of a new global object, as `JS_FireOnNewGlobalObject`
+/// (and as `JS_NewGlobalObject`'s final act with `FireOnNewGlobalHook`). The emulation fires the
+/// `onNewGlobalObject` hook of every `Debugger`, whether or not it has a debuggee, with a
+/// `Debugger.Object` of the global.
+pub(crate) unsafe fn new_global_object(cx: &Cx, global: *mut root::JSObject) {
+    let realm = realm_of_global(global);
+    let _ = call_hosts(cx, cx.qctx(), c"newGlobalObject", |qctx| {
+        vec![realm_global(qctx, realm)]
+    });
+}
+
 // Natives.
 
 /// Defines the natives `name(qctx, argv) body`, each a `JSCFunction`.

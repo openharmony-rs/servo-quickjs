@@ -241,7 +241,11 @@ pub(crate) unsafe fn JS_GetScriptedCallerPrivate(
     dest: root::JS::MutableHandleValue,
 ) {
     let cx = Cx::from_raw(cx);
-    *dest.ptr = match scripted_caller(cx) {
+    // `HideScriptedCaller` hides the caller from `DescribeScriptedCaller` and
+    // `GetScriptedCallerGlobal`, but not the script's private value: like SpiderMonkey,
+    // `JS_GetScriptedCallerPrivate` reads the innermost scripted frame regardless of hiding, so
+    // a private set with `SetScriptPrivate` is still returned while the caller is hidden.
+    *dest.ptr = match scripted_frames(cx, 1).into_iter().next() {
         Some(caller) => super::module::script_or_module_private(
             cx,
             caller.realm,

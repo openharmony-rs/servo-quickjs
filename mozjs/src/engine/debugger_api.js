@@ -324,6 +324,7 @@
     class State {
         constructor(dbg) {
             this.dbg = dbg;
+            allDebuggers.add(new WeakRefCtor(dbg));
             // Debuggee global -> its Debugger.Object.
             this.debuggees = new MapCtor();
             // Referent -> Debugger.Object, script handle -> Debugger.Script, source id ->
@@ -507,6 +508,9 @@
     // The states of the Debuggers with at least one debuggee, which the host calls about. The shim
     // only does so while there are any.
     const active = new SetCtor();
+    // Every Debugger, held weakly: `onNewGlobalObject` fires for each one, whether or not it has a
+    // debuggee, so the shim must know about all of them without keeping them alive.
+    const allDebuggers = new SetCtor();
     // Debuggers running debuggee code with `exclusiveDebuggerOnEval`, innermost last.
     const exclusiveStack = [];
     // How many debuggers have an onEnterFrame or onNativeCall hook.
@@ -1793,6 +1797,24 @@
     }
 
     const host = {
+        // The shim fired onNewGlobalObject for a new global: call each Debugger's onNewGlobalObject
+        // hook with a Debugger.Object of it, whether or not the Debugger has a debuggee.
+        newGlobalObject(global) {
+            for (const ref of ArrayFrom(allDebuggers)) {
+                const dbg = deref(ref);
+                if (dbg === undefined) {
+                    allDebuggers.delete(ref);
+                    continue;
+                }
+                const st = stateOf(dbg);
+                const hook = st.onNewGlobalObject;
+                if (hook !== undefined) {
+                    st.callHook(hook, dbg, [st.wrap(global)]);
+                }
+            }
+            return CONTINUE;
+        },
+
         // The shim compiled the code of a script, module, event handler or eval code of a global,
         // which hasn't run yet.
         newScript(handle, info) {

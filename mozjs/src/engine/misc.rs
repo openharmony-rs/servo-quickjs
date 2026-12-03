@@ -165,12 +165,18 @@ pub(crate) unsafe fn JS_TracerIsTracing(cx: *mut root::JSContext) -> bool {
 }
 
 pub(crate) unsafe fn JS_GetGCParameter(cx: *mut root::JSContext, key: root::JSGCParamKey) -> u32 {
-    let _ = (cx, key);
-    0
+    Cx::from_raw(cx)
+        .gc_params
+        .borrow()
+        .get(&key)
+        .copied()
+        .unwrap_or(0)
 }
 
 pub(crate) unsafe fn JS_ResetGCParameter(cx: *mut root::JSContext, key: root::JSGCParamKey) {
-    let _ = (cx, key);
+    // Reset to the default: clear the value so a read returns 0 (the shim has no SpiderMonkey
+    // pref defaults; the contract only exercises `JSGC_MAX_BYTES`, which is reseeded per context).
+    Cx::from_raw(cx).gc_params.borrow_mut().remove(&key);
 }
 
 pub(crate) unsafe fn JS_SetGCParametersBasedOnAvailableMemory(

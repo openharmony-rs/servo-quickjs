@@ -274,7 +274,7 @@ pub(crate) unsafe fn JS_ExecuteScript1(
     JS_ExecuteScript(cx, script, handle)
 }
 
-// Environment chains: the objects of `with`-like scopes, outermost first (event handlers).
+// Environment chains: the objects of `with`-like scopes, in append order (event handlers).
 
 pub(crate) unsafe fn NewEnvironmentChain(
     cx: *mut root::JSContext,
@@ -302,9 +302,9 @@ pub(crate) unsafe fn DeleteEnvironmentChain(chain: *mut root::JS::EnvironmentCha
 }
 
 /// Compiles `body` as a function `name(args)` whose free variables resolve through the chain's
-/// objects (innermost last), like SpiderMonkey's non-syntactic environments: the function is
-/// created inside nested `with` statements over the chain objects. As in SpiderMonkey, `name` is
-/// not bound in the function's scope (patch Q52).
+/// objects (earlier appends innermost), like SpiderMonkey's non-syntactic environments: the
+/// function is created inside nested `with` statements over the chain objects. As in
+/// SpiderMonkey, `name` is not bound in the function's scope (patch Q52).
 unsafe fn compile_function(
     cx: &Cx,
     chain: *const root::JS::EnvironmentChain,
@@ -336,8 +336,12 @@ unsafe fn compile_function(
     let scope_params: Vec<String> = (0..scopes.len())
         .map(|i| format!("__servo_scope{i}"))
         .collect();
+    // SpiderMonkey gives earlier appends precedence, so the first appended object must be the
+    // innermost `with`. Emit the scopes in reverse so `with (__servo_scope1) with (__servo_scope0)`
+    // resolves `__servo_scope0` (the first append) first.
     let withs: String = scope_params
         .iter()
+        .rev()
         .map(|p| format!("with ({p}) "))
         .collect();
     // The header goes on the line before the body so that line numbers match.

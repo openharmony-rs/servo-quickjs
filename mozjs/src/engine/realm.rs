@@ -202,7 +202,7 @@ pub(crate) unsafe fn JS_NewGlobalObject(
     hookOption: root::JS::OnNewGlobalHookOption,
     options: *const root::JS::RealmOptions,
 ) -> *mut root::JSObject {
-    let _ = hookOption;
+    let fire = hookOption == root::JS::OnNewGlobalHookOption::FireOnNewGlobalHook;
     let cx = Cx::from_raw(cx);
     let qctx = q::JS_NewContext(cx.rt);
     if qctx.is_null() {
@@ -258,6 +258,9 @@ pub(crate) unsafe fn JS_NewGlobalObject(
     q::JS_SetOpaque(obj_val(global), Box::into_raw(data) as *mut _);
     q::JS_FreeContext(qctx);
     cx.retain(JSVal::from_qjs(obj_val(global)));
+    if fire {
+        super::debugger::new_global_object(cx, global);
+    }
     global
 }
 
@@ -272,7 +275,8 @@ pub(crate) unsafe fn JS_FireOnNewGlobalObject(
     cx: *mut root::JSContext,
     global: root::JS::HandleObject,
 ) {
-    let _ = (cx, global);
+    let cx = Cx::from_raw(cx);
+    super::debugger::new_global_object(cx, *global.ptr);
 }
 
 pub(crate) unsafe fn EnterRealm(

@@ -37,6 +37,123 @@ Copy this block for each fix. Keep newest records first.
 
 ## Records
 
+## debugger.new_global_object_hook
+
+- Date: 2026-12-01
+- Owner: servo-ohos engine contract
+- Issue: https://github.com/openharmony-rs/servo-quickjs/issues/28
+- Previous status: known-bug
+- Previous severity: P3
+- Fixed in: servo-quickjs c35e88e
+- Shim change: `JS_FireOnNewGlobalObject` now notifies each installed debugger emulation through a new `newGlobalObject` host method, which fires the `onNewGlobalObject` hook of every `Debugger` (held weakly in a new `allDebuggers` registry, so a Debugger with no debuggee is included) with a `Debugger.Object` of the global. `JS_NewGlobalObject` also fires the hook as its final act when `FireOnNewGlobalHook` is requested. Previously the function had an empty body and the hook never fired.
+- Regression: `tools/run.sh run-quickjs-against-golden --case debugger.new_global_object_hook`
+- Result: `1 compared, 0 mismatches, 0 unaccepted, 0 missing`; both engines record `on_new_global_object = 1`.
+- Follow-up: none
+
+## runtime.context_lifecycle
+
+- Date: 2026-12-01
+- Owner: servo-ohos engine contract
+- Issue: https://github.com/openharmony-rs/servo-quickjs/issues/25
+- Previous status: known-bug
+- Previous severity: P3
+- Fixed in: servo-quickjs b163e8a
+- Shim change: `JS_NewContext(maxbytes)` now seeds a per-context `JSGC_MAX_BYTES` GC parameter with `maxbytes`, and `JS_SetGCParameter`/`JS_GetGCParameter` store and read it back through a `RefCell<HashMap<JSGCParamKey, u32>>` on the `Cx`. `JS_ResetGCParameter` clears the entry so a read returns 0. Previously the setter was a no-op and the getter always returned 0.
+- Regression: `tools/run.sh run-quickjs-against-golden --case runtime.context_lifecycle`
+- Result: `1 compared, 0 mismatches, 0 unaccepted, 0 missing`; both engines record `gc_parameter_previous = 1048576, target = 1048575, applied = 1048575, restored = 1048576`.
+- Follow-up: none
+
+## edge.weakmap
+
+- Date: 2026-12-01
+- Owner: servo-ohos engine contract
+- Issue: https://github.com/openharmony-rs/servo-ohos/issues/57
+- Previous status: known-bug
+- Previous severity: P3
+- Fixed in: servo-quickjs 280f8de
+- Shim change: `NewWeakMapObject` now attaches a real QuickJS WeakMap backing store to the holder map. `SetWeakMapEntry`/`GetWeakMapEntry` route keys that are not the realm key object through that WeakMap, so the map behaves like `JS::NewWeakMapObject` for ordinary object keys (weakly keyed, distinct keys never alias, primitive keys rejected).
+- Regression: `tools/run.sh run-quickjs-against-golden --case edge.weakmap`
+- Result: `1 compared, 0 mismatches, 0 unaccepted, 0 missing`; both engines record `missing_ok=true, overwritten=2, other_missing=true, primitive_set=false, primitive_pending=true, primitive_get_ok=true, primitive_get_pending=false`.
+- Follow-up: none
+
+## edge.weakmap_overwrite
+
+- Date: 2026-12-01
+- Owner: servo-ohos engine contract
+- Issue: https://github.com/openharmony-rs/servo-ohos/issues/57
+- Previous status: known-bug
+- Previous severity: P3
+- Fixed in: servo-quickjs 280f8de
+- Shim change: Same holder-map backing-store fix as `edge.weakmap`: ordinary object keys now store and overwrite independently, so `first=1, second=2, first_after_other=2, other=1`.
+- Regression: `tools/run.sh run-quickjs-against-golden --case edge.weakmap_overwrite`
+- Result: `1 compared, 0 mismatches, 0 unaccepted, 0 missing`.
+- Follow-up: none
+
+## objects.weakmap_wpt_get_entry
+
+- Date: 2026-12-01
+- Owner: servo-ohos engine contract
+- Issue: https://github.com/openharmony-rs/servo-ohos/issues/57
+- Previous status: known-bug
+- Previous severity: P3
+- Fixed in: servo-quickjs 280f8de
+- Shim change: Same holder-map backing-store fix; the test262 WeakMap.get case can now store and read an ordinary object key, recording `weakmap_missing=undefined` then `weakmap_value=42`.
+- Regression: `tools/run.sh run-quickjs-against-golden --case objects.weakmap_wpt_get_entry`
+- Result: `1 compared, 0 mismatches, 0 unaccepted, 0 missing`.
+- Follow-up: none
+
+## objects.weakmap_wpt_set_entry
+
+- Date: 2026-12-01
+- Owner: servo-ohos engine contract
+- Issue: https://github.com/openharmony-rs/servo-ohos/issues/57
+- Previous status: known-bug
+- Previous severity: P3
+- Fixed in: servo-quickjs 280f8de
+- Shim change: Same holder-map backing-store fix; the test262 WeakMap.set case now stores its three ordinary object keys and reads back `"1,2,3"`.
+- Regression: `tools/run.sh run-quickjs-against-golden --case objects.weakmap_wpt_set_entry`
+- Result: `1 compared, 0 mismatches, 0 unaccepted, 0 missing`.
+- Follow-up: none
+
+## eval.environment_chain
+
+- Date: 2026-12-01
+- Owner: servo-ohos engine contract
+- Issue: https://github.com/openharmony-rs/servo-ohos/issues/57
+- Previous status: known-bug
+- Previous severity: P2
+- Fixed in: servo-quickjs bcc0611
+- Shim change: `compile_function` emits the environment-chain `with` scopes in reverse, so the first object passed to `AppendToEnvironmentChain` becomes the innermost `with` and resolves first. This matches SpiderMonkey, which gives earlier appends precedence.
+- Regression: `tools/run.sh run-quickjs-against-golden --case eval.environment_chain`
+- Result: `1 compared, 0 mismatches, 0 unaccepted, 0 missing`; both engines record `environment_chain_result = 13` and `environment_chain_precedence = true`.
+- Follow-up: none
+
+## edge.eval.compile_and_environment
+
+- Date: 2026-12-01
+- Owner: servo-ohos engine contract
+- Issue: https://github.com/openharmony-rs/servo-ohos/issues/57
+- Previous status: known-bug
+- Previous severity: P2
+- Fixed in: servo-quickjs bcc0611
+- Shim change: Same environment-chain append-order fix as `eval.environment_chain`: `compile_function` now emits the appended scopes in reverse so the inner (earlier appended) scope shadows the outer scope, and the compiled function returns 13 instead of 12.
+- Regression: `tools/run.sh run-quickjs-against-golden --case edge.eval.compile_and_environment`
+- Result: `1 compared, 0 mismatches, 0 unaccepted, 0 missing`; both engines record `environment_call_result = 13`.
+- Follow-up: none
+
+## errors.get_scripted_caller_private_api
+
+- Date: 2026-11-30
+- Owner: servo-ohos engine contract
+- Issue: https://github.com/openharmony-rs/servo-quickjs/issues/33
+- Previous status: known-bug
+- Previous severity: P2
+- Fixed in: servo-quickjs c0a1495
+- Shim change: `JS_GetScriptedCallerPrivate` no longer reuses `scripted_caller()`, which honours `HideScriptedCaller`. It now reads the innermost scripted frame through `scripted_frames(cx, 1)`, so the script's private value set with `SetScriptPrivate` survives a hidden caller, matching SpiderMonkey's contract that hiding hides the caller but not the private.
+- Regression: `tools/run.sh run-quickjs-against-golden --case errors.get_scripted_caller_private_api`
+- Result: `1 compared, 0 mismatches, 0 unaccepted, 0 missing`; both engines record `fields.private = "77"` for the hidden-caller probe.
+- Follow-up: none
+
 ## promise.values_and_reactions
 
 - Date: 2026-11-23

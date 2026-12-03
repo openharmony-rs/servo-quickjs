@@ -21,7 +21,7 @@ import re
 import sys
 
 
-CASE_ID = re.compile(r"^[a-z][a-z0-9_]*\.[a-z0-9_]+$")
+CASE_ID = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+$")
 CALL = re.compile(
     r"\b(?:record_case(?:_with_options)?|isolate_case|run_case|run_group|record)\s*\("
 )

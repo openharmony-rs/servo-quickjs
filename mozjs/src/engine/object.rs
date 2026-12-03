@@ -1475,13 +1475,17 @@ pub(crate) unsafe fn SetForEach(
 // keeps its values alive as long as the map, so the holder's realm would live as long as the
 // object, and its methods are script-replaceable. Instead the map is an id, and the holder is
 // kept by the accessing realm's key object: no script runs, and nothing the object keeps alive
-// refers to the accessing realm. A holder map's entries are freed with the accessing realms.
-// A holder map has no entries for other keys: getting one gives undefined, as in SpiderMonkey,
-// and setting one fails.
+// refers to the accessing realm. A holder map's entries for a realm key are freed with the
+// realm; entries for other, ordinary object keys live in a real WeakMap backing store so the
+// object still behaves like `JS::NewWeakMapObject` (weakly keyed, distinct keys never alias).
 
 pub(crate) unsafe fn NewWeakMapObject(cx: *mut root::JSContext) -> *mut root::JSObject {
     let cx = Cx::from_raw(cx);
-    let map = intrinsics::new_holder_map(cx);
+    let backing = construct_intrinsic(cx, CLASS_WEAKMAP, &[]);
+    if is_exception(backing) {
+        return ptr::null_mut();
+    }
+    let map = intrinsics::new_holder_map(cx, backing);
     adopt_object(cx, map)
 }
 
@@ -1506,8 +1510,17 @@ pub(crate) unsafe fn GetWeakMapEntry(
     let (map, key) = (obj_val(*mapObj.ptr), (*key.ptr).to_qjs());
     let v = match intrinsics::holder(cx.rt, map, key) {
         Some(v) => v,
-        None if intrinsics::is_holder_map(map) => q::JS_UNDEFINED,
-        None => call_method(cx, CLASS_WEAKMAP, c"get", map, &[key]),
+        None => {
+            let (this, to_free) = match intrinsics::holder_map_backing(cx.rt, map) {
+                Some(backing) => (backing, true),
+                None => (map, false),
+            };
+            let v = call_method(cx, CLASS_WEAKMAP, c"get", this, &[key]);
+            if to_free {
+                q::JS_FreeValueRT(cx.rt, this);
+            }
+            v
+        }
     };
     set_result(cx, v, val)
 }
@@ -1527,7 +1540,16 @@ pub(crate) unsafe fn SetWeakMapEntry(
     if intrinsics::set_holder(cx.rt, map, key, val) {
         return true;
     }
-    let r = call_method(cx, CLASS_WEAKMAP, c"set", map, &[key, val]);
+    // A holder map with a non-realm-key stores into its real WeakMap backing store; a real
+    // WeakMap stores directly.
+    let (this, to_free) = match intrinsics::holder_map_backing(cx.rt, map) {
+        Some(backing) => (backing, true),
+        None => (map, false),
+    };
+    let r = call_method(cx, CLASS_WEAKMAP, c"set", this, &[key, val]);
+    if to_free {
+        q::JS_FreeValueRT(cx.rt, this);
+    }
     if is_exception(r) {
         return false;
     }

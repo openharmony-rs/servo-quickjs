@@ -111,6 +111,40 @@ class FixRecordTest(unittest.TestCase):
         self.assertEqual(result, 0, output)
         self.assertIn("1 removed difference(s), 1 record(s), 0 problems", output)
 
+    def test_accepts_a_case_id_with_multiple_dots(self):
+        baseline = self.write(
+            "baseline.toml",
+            textwrap.dedent(
+                """
+                [[difference]]
+                id = "edge.mod.one"
+                fields = ["fields"]
+                reason = "old"
+                owner = "servo-quickjs"
+                status = "accepted"
+                severity = "P3"
+                """
+            ),
+        )
+        current = self.write("current.toml", CURRENT)
+        record = self.write(
+            "record.md", RECORD.replace("## module.one", "## edge.mod.one")
+        )
+        arguments = [
+            "check",
+            "--baseline",
+            baseline,
+            "--allowlist",
+            current,
+            "--record",
+            record,
+        ]
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            result = fix_record.main(arguments)
+        self.assertEqual(result, 0, output.getvalue())
+        self.assertIn("1 removed difference(s), 1 record(s), 0 problems", output.getvalue())
+
     def test_rejects_a_removed_difference_without_a_record(self):
         result, output = self.run_check(record="## Records\n")
         self.assertEqual(result, 1)
