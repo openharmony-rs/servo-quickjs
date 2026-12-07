@@ -37,6 +37,19 @@ Copy this block for each fix. Keep newest records first.
 
 ## Records
 
+## runtime.context_lifecycle
+
+- Date: 2026-12-01
+- Owner: servo-ohos engine contract
+- Issue: https://github.com/openharmony-rs/servo-quickjs/issues/25
+- Previous status: known-bug
+- Previous severity: P3
+- Fixed in: openharmony-rs/servo-quickjs#38
+- Shim change: `JS_NewContext(maxbytes)` now seeds a per-context `JSGC_MAX_BYTES` GC parameter with `maxbytes`, and `JS_SetGCParameter`/`JS_GetGCParameter` store and read it back through a `RefCell<HashMap<JSGCParamKey, u32>>` on the `Cx`. `JS_ResetGCParameter` clears the entry so a read returns 0. Previously the setter was a no-op and the getter always returned 0.
+- Regression: `run.sh run-spidermonkey-contract --case runtime.context_lifecycle && run.sh run-quickjs-contract --case runtime.context_lifecycle && run.sh compare-engine-results`
+- Result: `1 compared, 0 mismatches, 0 unaccepted, 0 missing`; both engines record `gc_parameter_previous = 1048576, target = 1048575, applied = 1048575, restored = 1048576`.
+- Follow-up: #25 stays open: the stored parameters are not yet applied to QuickJS's GC behaviour, servo-ohos reads a live JSGC_BYTES that nothing sets, and unset parameters read 0 where SpiderMonkey returns its defaults.
+
 ## edge.weakmap
 
 - Date: 2026-12-01

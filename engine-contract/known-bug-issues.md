@@ -8,7 +8,6 @@ File defects in <https://github.com/openharmony-rs/servo-quickjs/issues>.
 
 | Issue | Scope | Allowlist entries |
 | --- | --- | --- |
-| [#25](https://github.com/openharmony-rs/servo-quickjs/issues/25) | `JS_GetGCParameter`/`JS_SetGCParameter` do not persist, and `runtime.context_lifecycle` passes anyway | `runtime.context_lifecycle` |
 | [#28](https://github.com/openharmony-rs/servo-quickjs/issues/28) | `JS_FireOnNewGlobalObject` never dispatches | `debugger.new_global_object_hook` |
 
 Each issue carries the full analysis, the code locations and the reproduction command; this file

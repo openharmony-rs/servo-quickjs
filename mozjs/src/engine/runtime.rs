@@ -4,7 +4,7 @@
 
 //! Engine and runtime lifetime, GC and stack configuration.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_int, c_void};
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -30,7 +30,7 @@ pub(crate) unsafe fn JS_NewContext(
     maxbytes: u32,
     parentRuntime: *mut root::JSRuntime,
 ) -> *mut root::JSContext {
-    let _ = (maxbytes, parentRuntime);
+    let _ = parentRuntime;
     let rt = q::JS_NewRuntime();
     if rt.is_null() {
         return ptr::null_mut();
@@ -40,6 +40,8 @@ pub(crate) unsafe fn JS_NewContext(
     let base_ctx = q::JS_NewContext(rt);
     let base_key_object = super::intrinsics::new_key_object(base_ctx);
     static NEXT_RUNTIME_ID: AtomicUsize = AtomicUsize::new(1);
+    let mut gc_params = std::collections::HashMap::new();
+    gc_params.insert(root::JSGCParamKey::JSGC_MAX_BYTES, maxbytes);
     let cx = Box::into_raw(Box::new(Cx {
         rt,
         memory_stats_id: NEXT_RUNTIME_ID.fetch_add(1, Ordering::Relaxed),
@@ -51,6 +53,7 @@ pub(crate) unsafe fn JS_NewContext(
         hooks: Default::default(),
         base_key_object: Cell::new(base_key_object),
         debugger: Default::default(),
+        gc_params: RefCell::new(gc_params),
     }));
     q::JS_SetRuntimeOpaque(rt, cx as *mut _);
     set_current(cx);
@@ -240,7 +243,7 @@ pub(crate) unsafe fn JS_SetGCParameter(
     key: root::JSGCParamKey,
     value: u32,
 ) {
-    let _ = (cx, key, value);
+    Cx::from_raw(cx).gc_params.borrow_mut().insert(key, value);
 }
 
 pub(crate) unsafe fn JS_AddExtraGCRootsTracer(

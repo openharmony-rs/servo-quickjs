@@ -12,7 +12,8 @@
 // A `&mut` handed out from a shared reference (`&Cx`) aliases: see HACKING.md, "Re-entrancy".
 #![deny(clippy::mut_from_ref)]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ffi::CString;
 use std::ptr;
 
@@ -94,6 +95,10 @@ pub(crate) struct Cx {
     pub base_key_object: Cell<q::JSValue>,
     /// The emulations of SpiderMonkey's `Debugger` (see `debugger.rs`).
     pub debugger: debugger::State,
+    /// SpiderMonkey GC parameters (`JS_GetGCParameter`/`JS_SetGCParameter`), keyed by
+    /// `JSGCParamKey`. `JSGC_MAX_BYTES` is seeded from `JS_NewContext`'s `maxbytes`; the other
+    /// keys default to 0. Reached through shared references, so it is a `RefCell`.
+    pub gc_params: RefCell<HashMap<root::JSGCParamKey, u32>>,
 }
 
 /// What a SpiderMonkey `JS::Realm*` (and `JS::Compartment*`) points to. Owned by its QuickJS

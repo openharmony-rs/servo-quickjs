@@ -127,7 +127,7 @@ severity = "P3"
 [[difference]]
 id = "misc.gc_callbacks"
 panic = "assertion failed: gc_callback_calls.parse::<u32>().unwrap_or(0) > 0"
-reason = "Accepted ownership difference for the callbacks and tracers: QuickJS has no tracing pass for Rust roots (docs/design.md:59-62), so JS_SetGCCallback, SetGCSliceCallback and JS_AddExtraGCRootsTracer are no-ops and the extra-root tracer never runs. The GC-parameter part is the separate, tracked defect #25 (runtime.context_lifecycle)."
+reason = "Accepted ownership difference for the callbacks and tracers: QuickJS has no tracing pass for Rust roots (docs/design.md:59-62), so JS_SetGCCallback, SetGCSliceCallback and JS_AddExtraGCRootsTracer are no-ops and the extra-root tracer never runs."
 owner = "servo-quickjs"
 status = "accepted"
 severity = "P3"
@@ -150,15 +150,6 @@ fields = ["fields.global_trace_hook_calls"]
 reason = "Accepted trace-pass difference: QuickJS's cycle collector calls mark_children once in gc_decref (quickjs.c:6975) and again in gc_scan (:7017), so every trace hook runs once per collection pass. Patch Q41 (JS_GetGCPass) lets a tracer tell the passes apart; this is not a duplicate registration."
 owner = "servo-quickjs"
 status = "accepted"
-severity = "P3"
-
-[[difference]]
-id = "runtime.context_lifecycle"
-fields = ["fields.gc_parameter_applied", "fields.gc_parameter_previous", "fields.gc_parameter_restored", "fields.gc_parameter_target"]
-reason = "Known shim defect (tracked in #25): QuickJS's JS_Get/SetGCParameter do not persist the SpiderMonkey GC parameter values; reads return 0 and writes are not reflected back."
-owner = "servo-quickjs"
-issue = "https://github.com/openharmony-rs/servo-quickjs/issues/25"
-status = "known-bug"
 severity = "P3"
 
 [[difference]]
