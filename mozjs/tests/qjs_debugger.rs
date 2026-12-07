@@ -1229,3 +1229,97 @@ fn positions_of_long_lines() {
         );
     });
 }
+
+/// `onNewGlobalObject` fires for a Debugger with no debuggee, joins the weak registry when the
+/// hook is set and leaves it when the hook is cleared, and a hook terminated by its own
+/// execution leaves no exception pending, so later dispatches still run.
+#[test]
+fn on_new_global_object() {
+    with_globals(|cx, global, _debuggee, _other| {
+        // No debuggee: the hook fires for a Debugger with no debuggee.
+        eval(
+            cx,
+            global,
+            "const dbg = new Debugger;
+             let hits = 0, seen;
+             dbg.onNewGlobalObject = g => { hits++; seen = g; };",
+        );
+        unsafe {
+            rooted!(&in(cx) let fresh = new_global(cx));
+            set_global(cx, global, c"fresh", fresh.get());
+        }
+        check(
+            cx,
+            global,
+            "assertEq(hits, 1, 'the hook fired without a debuggee');
+             assertEq(seen.unsafeDereference(), fresh, 'the hook saw the new global');",
+        );
+
+        // A DontFireOnNewGlobalHook global is not announced; the manual fire is.
+        unsafe {
+            rooted!(&in(cx) let silent = JS_NewGlobalObject(
+                cx,
+                &SIMPLE_GLOBAL_CLASS,
+                ptr::null_mut(),
+                OnNewGlobalHookOption::DontFireOnNewGlobalHook,
+                &*RealmOptions::default(),
+            ));
+            set_global(cx, global, c"silent", silent.get());
+            jsapi::JS_FireOnNewGlobalObject(cx.raw_cx(), silent.handle().into());
+        }
+        check(
+            cx,
+            global,
+            "assertEq(hits, 2, 'DontFireOnNewGlobalHook skipped, the manual fire fired');",
+        );
+
+        // A cleared hook leaves the registry, so new globals are no longer announced.
+        eval(cx, global, "dbg.onNewGlobalObject = undefined; hits = 0;");
+        unsafe {
+            rooted!(&in(cx) let after = new_global(cx));
+            set_global(cx, global, c"after", after.get());
+        }
+        check(
+            cx,
+            global,
+            "assertEq(hits, 0, 'a cleared hook no longer fires');",
+        );
+
+        // A hook terminated by its own execution leaves no exception pending on the entry
+        // points: the next dispatch still runs.
+        assert!(unsafe {
+            !jsapi::JS_DefineFunction(
+                cx.raw_cx(),
+                global.into(),
+                c"requestTermination".as_ptr(),
+                Some(request_termination),
+                0,
+                0,
+            )
+            .is_null()
+        });
+        eval(
+            cx,
+            global,
+            "dbg.onNewGlobalObject = function () { requestTermination(); for (;;) {} };",
+        );
+        unsafe {
+            rooted!(&in(cx) let terminated = new_global(cx));
+            set_global(cx, global, c"terminated", terminated.get());
+        }
+        eval(
+            cx,
+            global,
+            "dbg.onNewGlobalObject = () => { hits++; }; hits = 0;",
+        );
+        unsafe {
+            rooted!(&in(cx) let again = new_global(cx));
+            set_global(cx, global, c"again", again.get());
+        }
+        check(
+            cx,
+            global,
+            "assertEq(hits, 1, 'a dispatch after a terminated hook still runs');",
+        );
+    });
+}

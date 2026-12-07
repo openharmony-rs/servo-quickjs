@@ -6,12 +6,8 @@ shim defects, so each entry names the issue whose scope covers it.
 
 File defects in <https://github.com/openharmony-rs/servo-quickjs/issues>.
 
-| Issue | Scope | Allowlist entries |
-| --- | --- | --- |
-| [#28](https://github.com/openharmony-rs/servo-quickjs/issues/28) | `JS_FireOnNewGlobalObject` never dispatches | `debugger.new_global_object_hook` |
-
-Each issue carries the full analysis, the code locations and the reproduction command; this file
-only records which allowlist entry points at which issue.
+There are currently no `known-bug` differences: every previously allowed defect has been fixed and
+recorded in `quickjs-shim-fix-records.md`.
 
 ## Differences that are not defects
 

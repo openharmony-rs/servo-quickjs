@@ -507,6 +507,12 @@
     // The states of the Debuggers with at least one debuggee, which the host calls about. The shim
     // only does so while there are any.
     const active = new SetCtor();
+    // The Debuggers with an onNewGlobalObject hook, held weakly: the hook fires for each one,
+    // whether or not it has a debuggee, so the shim must know about them without keeping them
+    // alive. A Debugger joins when the hook is set and leaves when it is cleared, so Debuggers
+    // that never set the hook (Servo's devtools makes one per eager console evaluation) do not
+    // accumulate here.
+    const allDebuggers = new SetCtor();
     // Debuggers running debuggee code with `exclusiveDebuggerOnEval`, innermost last.
     const exclusiveStack = [];
     // How many debuggers have an onEnterFrame or onNativeCall hook.
@@ -737,6 +743,20 @@
                 const after = st[name] !== undefined;
                 if (active.has(st) && before !== after) {
                     countHook(name, after ? 1 : -1);
+                }
+                if (name === "onNewGlobalObject" && before !== after) {
+                    // New globals are announced to the Debuggers with the hook set, so join or
+                    // leave the weak registry with the hook, as SpiderMonkey's watchers do.
+                    if (after) {
+                        allDebuggers.add(new WeakRefCtor(this));
+                    } else {
+                        for (const ref of ArrayFrom(allDebuggers)) {
+                            if (deref(ref) === this) {
+                                allDebuggers.delete(ref);
+                                break;
+                            }
+                        }
+                    }
                 }
             },
             configurable: true,
@@ -1793,6 +1813,24 @@
     }
 
     const host = {
+        // The shim fired onNewGlobalObject for a new global: call each Debugger's onNewGlobalObject
+        // hook with a Debugger.Object of it, whether or not the Debugger has a debuggee.
+        newGlobalObject(global) {
+            for (const ref of ArrayFrom(allDebuggers)) {
+                const dbg = deref(ref);
+                if (dbg === undefined) {
+                    allDebuggers.delete(ref);
+                    continue;
+                }
+                const st = stateOf(dbg);
+                const hook = st.onNewGlobalObject;
+                if (hook !== undefined) {
+                    st.callHook(hook, dbg, [st.wrap(global)]);
+                }
+            }
+            return CONTINUE;
+        },
+
         // The shim compiled the code of a script, module, event handler or eval code of a global,
         // which hasn't run yet.
         newScript(handle, info) {

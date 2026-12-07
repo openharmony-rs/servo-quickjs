@@ -815,6 +815,23 @@ pub(crate) unsafe fn new_script(
     })
 }
 
+/// Notifies every installed debugger emulation of a new global object, as `JS_FireOnNewGlobalObject`
+/// (and as `JS_NewGlobalObject`'s final act with `FireOnNewGlobalHook`). The emulation fires the
+/// `onNewGlobalObject` hook of every `Debugger`, whether or not it has a debuggee, with a
+/// `Debugger.Object` of the global.
+pub(crate) unsafe fn new_global_object(cx: &Cx, global: *mut root::JSObject) {
+    let realm = realm_of_global(global);
+    let r = call_hosts(cx, cx.qctx(), c"newGlobalObject", |qctx| {
+        vec![realm_global(qctx, realm)]
+    });
+    if r < 0 {
+        // The host terminated the realm. These are ordinary API entry points, so the global's
+        // construction must not end with an exception pending, as SpiderMonkey ends
+        // onNewGlobalObject with MOZ_ASSERT(!cx->isExceptionPending()).
+        super::exception::clear_uncatchable(cx);
+    }
+}
+
 // Natives.
 
 /// Defines the natives `name(qctx, argv) body`, each a `JSCFunction`.

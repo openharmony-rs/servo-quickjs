@@ -40,6 +40,8 @@ pub(crate) unsafe fn free_debuggers(_cx: &Cx) {}
 
 pub(crate) unsafe fn reinterrupt(_cx: &Cx, _qctx: *mut q::JSContext) {}
 
+pub(crate) unsafe fn new_global_object(_cx: &Cx, _global: *mut root::JSObject) {}
+
 #[must_use]
 pub(crate) unsafe fn new_script(
     _cx: &Cx,

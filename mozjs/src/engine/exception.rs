@@ -13,7 +13,7 @@ use crate::sys::jsval::JSVal;
 
 /// Clears an uncatchable exception (script termination, e.g. by an interrupt callback): for
 /// SpiderMonkey, termination is a failure without a pending exception.
-unsafe fn clear_uncatchable(cx: &Cx) {
+pub(crate) unsafe fn clear_uncatchable(cx: &Cx) {
     if q::JS_HasUncatchableException(cx.qctx()) != 0 {
         q::JS_FreeValueRT(cx.rt, q::JS_GetException(cx.qctx()));
     }

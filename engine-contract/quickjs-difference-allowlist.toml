@@ -153,15 +153,6 @@ status = "accepted"
 severity = "P3"
 
 [[difference]]
-id = "debugger.new_global_object_hook"
-panic = "JS_FireOnNewGlobalObject must deliver exactly one hook call: Number(0.0)"
-reason = "Known shim defect (tracked in #28): JS_FireOnNewGlobalObject is an empty body in QuickJS, so it never dispatches to any onNewGlobalObject handler and the hook fires 0 times instead of 1."
-owner = "servo-quickjs"
-issue = "https://github.com/openharmony-rs/servo-quickjs/issues/28"
-status = "known-bug"
-severity = "P3"
-
-[[difference]]
 id = "class.edge_tracers"
 fields = ["fields.untraced_children_finalized"]
 reason = "Accepted ownership difference: QuickJS does not trace Rust roots, so CallObjectRootTracer, CallValueRootTracer, CallPropertyDescriptorTracer and TraceValueArray are no-ops (docs/design.md:59-62). SpiderMonkey keeps the four raw-slot referents alive while tracing and collects all of them when tracing is disabled; QuickJS records 0 finalizers in both passes."
