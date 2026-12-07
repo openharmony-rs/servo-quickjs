@@ -40,7 +40,7 @@ REQUIRED_FIELDS = (
     "Result",
     "Follow-up",
 )
-CASE_ID = re.compile(r"^[a-z][a-z0-9_]*\.[a-z0-9_]+$")
+CASE_ID = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+$")
 PLACEHOLDERS = re.compile(r"<[^>]+>")
 STATUSES = ("pending", "bug", "known-bug", "accepted", "wontfix")
 SEVERITIES = ("P0", "P1", "P2", "P3")
