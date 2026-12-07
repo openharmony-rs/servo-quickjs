@@ -37,6 +37,58 @@ Copy this block for each fix. Keep newest records first.
 
 ## Records
 
+## edge.weakmap
+
+- Date: 2026-12-01
+- Owner: servo-ohos engine contract
+- Issue: https://github.com/openharmony-rs/servo-ohos/issues/57
+- Previous status: known-bug
+- Previous severity: P3
+- Fixed in: openharmony-rs/servo-quickjs#38
+- Shim change: `NewWeakMapObject` now attaches a real QuickJS WeakMap backing store to the holder map. `SetWeakMapEntry`/`GetWeakMapEntry` route keys that are not the realm key object through that WeakMap, so the map behaves like `JS::NewWeakMapObject` for ordinary object keys (weakly keyed, distinct keys never alias, primitive keys rejected).
+- Regression: `run.sh run-spidermonkey-contract --case edge.weakmap && run.sh run-quickjs-contract --case edge.weakmap && run.sh compare-engine-results`
+- Result: `1 compared, 0 mismatches, 0 unaccepted, 0 missing`; both engines record `missing_ok=true, overwritten=2, other_missing=true, primitive_set=false, primitive_pending=true, primitive_get_ok=true, primitive_get_pending=false`.
+- Follow-up: the environment-chain half of servo-ohos#57 remains; see the eval.environment_chain record.
+
+## edge.weakmap_overwrite
+
+- Date: 2026-12-01
+- Owner: servo-ohos engine contract
+- Issue: https://github.com/openharmony-rs/servo-ohos/issues/57
+- Previous status: known-bug
+- Previous severity: P3
+- Fixed in: openharmony-rs/servo-quickjs#38
+- Shim change: Same holder-map backing-store fix as `edge.weakmap`: ordinary object keys now store and overwrite independently, so `first=1, second=2, first_after_other=2, other=1`.
+- Regression: `run.sh run-spidermonkey-contract --case edge.weakmap_overwrite && run.sh run-quickjs-contract --case edge.weakmap_overwrite && run.sh compare-engine-results`
+- Result: `1 compared, 0 mismatches, 0 unaccepted, 0 missing`.
+- Follow-up: none
+
+## objects.weakmap_wpt_get_entry
+
+- Date: 2026-12-01
+- Owner: servo-ohos engine contract
+- Issue: https://github.com/openharmony-rs/servo-ohos/issues/57
+- Previous status: known-bug
+- Previous severity: P3
+- Fixed in: openharmony-rs/servo-quickjs#38
+- Shim change: Same holder-map backing-store fix; the test262 WeakMap.get case can now store and read an ordinary object key, recording `weakmap_missing=undefined` then `weakmap_value=42`.
+- Regression: `run.sh run-spidermonkey-contract --case objects.weakmap_wpt_get_entry && run.sh run-quickjs-contract --case objects.weakmap_wpt_get_entry && run.sh compare-engine-results`
+- Result: `1 compared, 0 mismatches, 0 unaccepted, 0 missing`.
+- Follow-up: none
+
+## objects.weakmap_wpt_set_entry
+
+- Date: 2026-12-01
+- Owner: servo-ohos engine contract
+- Issue: https://github.com/openharmony-rs/servo-ohos/issues/57
+- Previous status: known-bug
+- Previous severity: P3
+- Fixed in: openharmony-rs/servo-quickjs#38
+- Shim change: Same holder-map backing-store fix; the test262 WeakMap.set case now stores its three ordinary object keys and reads back `"1,2,3"`.
+- Regression: `run.sh run-spidermonkey-contract --case objects.weakmap_wpt_set_entry && run.sh run-quickjs-contract --case objects.weakmap_wpt_set_entry && run.sh compare-engine-results`
+- Result: `1 compared, 0 mismatches, 0 unaccepted, 0 missing`.
+- Follow-up: none
+
 ## eval.environment_chain
 
 - Date: 2026-12-01

@@ -125,42 +125,6 @@ status = "accepted"
 severity = "P3"
 
 [[difference]]
-id = "edge.weakmap"
-panic = "assertion failed: SetWeakMapEntry(cx, weak.handle(), key.handle(), one.handle())"
-reason = "Known shim defect (tracked in https://github.com/openharmony-rs/servo-ohos/issues/57): QuickJS holder maps only accept realm key objects; GetWeakMapEntry returns undefined for an ordinary object key but SetWeakMapEntry with one returns false."
-owner = "servo-quickjs"
-issue = "https://github.com/openharmony-rs/servo-ohos/issues/57"
-status = "known-bug"
-severity = "P3"
-
-[[difference]]
-id = "edge.weakmap_overwrite"
-panic = "assertion failed: SetWeakMapEntry(cx, weak.handle(), key.handle(), one.handle())"
-reason = "Known shim defect (tracked in https://github.com/openharmony-rs/servo-ohos/issues/57): QuickJS holder maps only accept realm key objects; SetWeakMapEntry with an ordinary object key returns false."
-owner = "servo-quickjs"
-issue = "https://github.com/openharmony-rs/servo-ohos/issues/57"
-status = "known-bug"
-severity = "P3"
-
-[[difference]]
-id = "objects.weakmap_wpt_get_entry"
-panic = "assertion failed: SetWeakMapEntry(cx, weak.handle(), key.handle(), value.handle())"
-reason = "Known shim defect (tracked in https://github.com/openharmony-rs/servo-ohos/issues/57): QuickJS holder maps only accept realm key objects, so the real test262 WeakMap.get case cannot store an ordinary object key through SetWeakMapEntry."
-owner = "servo-quickjs"
-issue = "https://github.com/openharmony-rs/servo-ohos/issues/57"
-status = "known-bug"
-severity = "P3"
-
-[[difference]]
-id = "objects.weakmap_wpt_set_entry"
-panic = "assertion failed: SetWeakMapEntry(cx, weak.handle(), key.handle(), value.handle())"
-reason = "Known shim defect (tracked in https://github.com/openharmony-rs/servo-ohos/issues/57): QuickJS holder maps only accept realm key objects, so the real test262 WeakMap.set case cannot store its ordinary object keys through SetWeakMapEntry."
-owner = "servo-quickjs"
-issue = "https://github.com/openharmony-rs/servo-ohos/issues/57"
-status = "known-bug"
-severity = "P3"
-
-[[difference]]
 id = "misc.gc_callbacks"
 panic = "assertion failed: gc_callback_calls.parse::<u32>().unwrap_or(0) > 0"
 reason = "Accepted ownership difference for the callbacks and tracers: QuickJS has no tracing pass for Rust roots (docs/design.md:59-62), so JS_SetGCCallback, SetGCSliceCallback and JS_AddExtraGCRootsTracer are no-ops and the extra-root tracer never runs. The GC-parameter part is the separate, tracked defect #25 (runtime.context_lifecycle)."

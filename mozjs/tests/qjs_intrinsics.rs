@@ -399,3 +399,65 @@ fn holders_of_freed_maps_are_freed() {
         );
     }
 }
+
+/// An ordinary object key of a holder map is held weakly: the backing store does not keep the
+/// key alive, and the map still works after the key is collected (the holder-map half of
+/// openharmony-rs/servo-ohos#57).
+#[test]
+fn holder_map_ordinary_keys_are_weakly_held() {
+    let mut runtime = Runtime::new(ENGINE.clone());
+    let cx = runtime.cx();
+    unsafe {
+        rooted!(&in(cx) let global = new_global(cx));
+        let mut realm = AutoRealm::new_from_handle(cx, global.handle());
+        let (global, cx) = realm.global_and_reborrow();
+        rooted!(&in(cx) let map = NewWeakMapObject(cx));
+        // The pool's roots survive only until it is drained below, so the map needs a reference
+        // of its own to outlive that: a property of the global, which the realm keeps alive.
+        set_global(cx, global, c"map", ObjectValue(map.get()));
+        rooted!(&in(cx) let value = Int32Value(42));
+        {
+            rooted!(&in(cx) let key = ObjectValue(JS_NewPlainObject(cx)));
+            set_global(cx, global, c"key", key.get());
+            assert!(eval(cx, global, "globalThis.wr = new WeakRef(key); true").to_boolean());
+            assert!(SetWeakMapEntry(
+                cx,
+                map.handle(),
+                key.handle(),
+                value.handle()
+            ));
+            rooted!(&in(cx) let mut out = UndefinedValue());
+            assert!(GetWeakMapEntry(
+                cx,
+                map.handle(),
+                key.handle(),
+                out.handle_mut()
+            ));
+            assert_eq!(out.get().to_int32(), 42);
+        }
+        // The last reference outside the map is gone, so a weakly held key is collected.
+        assert!(eval(cx, global, "globalThis.key = undefined; true").to_boolean());
+        drain_autorelease_pool();
+        JS_GC(cx, GCReason::API);
+        assert!(
+            eval(cx, global, "wr.deref() === undefined").to_boolean(),
+            "a holder map holds an ordinary key weakly"
+        );
+        // The map still works for a fresh key after the collection.
+        rooted!(&in(cx) let fresh = ObjectValue(JS_NewPlainObject(cx)));
+        assert!(SetWeakMapEntry(
+            cx,
+            map.handle(),
+            fresh.handle(),
+            value.handle()
+        ));
+        rooted!(&in(cx) let mut out = UndefinedValue());
+        assert!(GetWeakMapEntry(
+            cx,
+            map.handle(),
+            fresh.handle(),
+            out.handle_mut()
+        ));
+        assert_eq!(out.get().to_int32(), 42);
+    }
+}

@@ -64,6 +64,7 @@ const INTRINSICS: &[Intrinsic] = &[
     Method(CLASS_SET, c"entries"),
     Method(CLASS_SET, c"forEach"),
     Getter(CLASS_SET, c"size"),
+    Method(CLASS_WEAKMAP, c"constructor"),
     Method(CLASS_WEAKMAP, c"get"),
     Method(CLASS_WEAKMAP, c"set"),
     Method(CLASS_DATE, c"getTime"),
@@ -87,6 +88,17 @@ struct Internals {
     /// (`NewWeakMapObject`) of the object they were made for. Only borrowed for map operations,
     /// never across a call into QuickJS: a GC (any allocation can start one) marks it.
     holders: RefCell<HashMap<u64, q::JSValue>>,
+}
+
+/// Opaque data of a holder map (`CrossOriginPropertyHolderMap`).
+struct HolderMap {
+    /// The map's unique id; never reused, so a freed map's entries can't leak into a new one.
+    id: u64,
+    /// A real QuickJS WeakMap holding the entries whose key is not the realm key object, so
+    /// `SetWeakMapEntry`/`GetWeakMapEntry` behave like SpiderMonkey's `JS::NewWeakMapObject` for
+    /// ordinary object keys (weakly keyed). One reference, freed with the map and marked by
+    /// `holder_map_gc_mark`.
+    backing: q::JSValue,
 }
 
 static INTERNALS_CLASS: OnceLock<q::JSClassID> = OnceLock::new();
@@ -179,7 +191,7 @@ unsafe fn holder_map_class(rt: *mut q::JSRuntime) -> q::JSClassID {
         q::JSClassDef {
             class_name: c"CrossOriginPropertyHolderMap".as_ptr(),
             finalizer: Some(holder_map_finalize),
-            gc_mark: None,
+            gc_mark: Some(holder_map_gc_mark),
             call: None,
             exotic: ptr::null_mut(),
         },
@@ -208,14 +220,32 @@ unsafe extern "C" fn internals_finalize(rt: *mut q::JSRuntime, val: q::JSValue) 
     }
 }
 
-unsafe extern "C" fn holder_map_finalize(_rt: *mut q::JSRuntime, val: q::JSValue) {
-    if let Some(id) = holder_map_id(val) {
-        let _ = HOLDER_MAPS.try_with(|m| {
-            let mut m = m.borrow_mut();
-            if m.entries.contains_key(&id) {
-                m.freed.insert(id);
-            }
-        });
+unsafe extern "C" fn holder_map_finalize(rt: *mut q::JSRuntime, val: q::JSValue) {
+    let class = *HOLDER_MAP_CLASS.get().unwrap();
+    let ptr = q::JS_GetOpaque(val, class) as *mut HolderMap;
+    if ptr.is_null() {
+        return;
+    }
+    let data = Box::from_raw(ptr);
+    let id = data.id;
+    q::JS_FreeValueRT(rt, data.backing);
+    let _ = HOLDER_MAPS.try_with(|m| {
+        let mut m = m.borrow_mut();
+        if m.entries.contains_key(&id) {
+            m.freed.insert(id);
+        }
+    });
+}
+
+unsafe extern "C" fn holder_map_gc_mark(
+    rt: *mut q::JSRuntime,
+    val: q::JSValue,
+    mark: q::JS_MarkFunc,
+) {
+    if let Some(data) = holder_map_data(val) {
+        if data.backing.has_ref_count() {
+            q::JS_MarkValue(rt, data.backing, mark);
+        }
     }
 }
 
@@ -309,22 +339,43 @@ pub(crate) unsafe fn get(cx: &Cx, which: Intrinsic) -> q::JSValue {
     q::JS_DupValueRT(cx.rt, internals.intrinsics[index])
 }
 
-/// A new holder map (`NewWeakMapObject`).
-pub(crate) unsafe fn new_holder_map(cx: &Cx) -> q::JSValue {
+/// A new holder map (`NewWeakMapObject`). `backing` is the real WeakMap holding entries for keys
+/// that are not the realm key object (a reference; the map takes ownership).
+pub(crate) unsafe fn new_holder_map(cx: &Cx, backing: q::JSValue) -> q::JSValue {
     let obj = q::JS_NewObjectProtoClass(cx.qctx(), q::JS_NULL, holder_map_class(cx.rt));
     let id = NEXT_HOLDER_MAP_ID.fetch_add(1, Ordering::Relaxed);
-    q::JS_SetOpaque(obj, id as usize as *mut c_void);
+    let data = Box::new(HolderMap { id, backing });
+    q::JS_SetOpaque(obj, Box::into_raw(data) as *mut c_void);
     obj
 }
 
-fn holder_map_id(map: q::JSValue) -> Option<u64> {
+/// The opaque `HolderMap` of a holder map, or `None` if `map` is not one. Like `internals_of`, the
+/// returned borrow is valid only while `map` lives.
+unsafe fn holder_map_data<'a>(map: q::JSValue) -> Option<&'a HolderMap> {
     let class = *HOLDER_MAP_CLASS.get()?;
-    let id = unsafe { q::JS_GetOpaque(map, class) } as usize as u64;
-    (id != 0).then_some(id)
+    let data = q::JS_GetOpaque(map, class) as *const HolderMap;
+    // SAFETY: `JS_GetOpaque` returns non-null only for a live object of this class, whose opaque
+    // is a `Box<HolderMap>` freed by `holder_map_finalize` only after the object is dead.
+    data.as_ref()
+}
+
+fn holder_map_id(map: q::JSValue) -> Option<u64> {
+    // SAFETY: the `id` read does not outlive `map`, so the borrow is dropped immediately.
+    unsafe { holder_map_data(map) }.map(|d| d.id)
 }
 
 pub(crate) fn is_holder_map(map: q::JSValue) -> bool {
     holder_map_id(map).is_some()
+}
+
+/// The real WeakMap backing a holder map's non-realm-key entries (a new reference), or `None` if
+/// `map` is not a holder map.
+pub(crate) unsafe fn holder_map_backing(
+    rt: *mut q::JSRuntime,
+    map: q::JSValue,
+) -> Option<q::JSValue> {
+    let data = holder_map_data(map)?;
+    Some(q::JS_DupValueRT(rt, data.backing))
 }
 
 /// The holder stored for `key`'s realm under `map` (a new reference, `JS_UNDEFINED` if none), or

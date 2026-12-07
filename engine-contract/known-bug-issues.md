@@ -14,14 +14,6 @@ File defects in <https://github.com/openharmony-rs/servo-quickjs/issues>.
 Each issue carries the full analysis, the code locations and the reproduction command; this file
 only records which allowlist entry points at which issue.
 
-## Entries that keep issue 57
-
-`edge.weakmap`, `edge.weakmap_overwrite`, `objects.weakmap_wpt_get_entry` and
-`objects.weakmap_wpt_set_entry` stay on <https://github.com/openharmony-rs/servo-ohos/issues/57>,
-which now covers only the holder-map key type defect. The environment-chain append order half of
-issue 57 (`eval.environment_chain`, `edge.eval.compile_and_environment`) is fixed; see
-`quickjs-shim-fix-records.md`.
-
 ## Differences that are not defects
 
 `streaming.consume_callback` is not a defect at all. QuickJS has no WebAssembly, so it has no stream
