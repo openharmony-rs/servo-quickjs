@@ -37,6 +37,19 @@ Copy this block for each fix. Keep newest records first.
 
 ## Records
 
+## errors.get_scripted_caller_private_api
+
+- Date: 2026-11-30
+- Owner: servo-ohos engine contract
+- Issue: https://github.com/openharmony-rs/servo-quickjs/issues/33
+- Previous status: known-bug
+- Previous severity: P2
+- Fixed in: openharmony-rs/servo-quickjs#38
+- Shim change: `JS_GetScriptedCallerPrivate` no longer reuses `scripted_caller()`, which honours `HideScriptedCaller`. It now reads the innermost scripted frame through `scripted_frames(cx, 1)`, so the script's private value set with `SetScriptPrivate` survives a hidden caller, matching SpiderMonkey's contract that hiding hides the caller but not the private.
+- Regression: `run.sh run-spidermonkey-contract --case errors.get_scripted_caller_private_api && run.sh run-quickjs-contract --case errors.get_scripted_caller_private_api && run.sh compare-engine-results`
+- Result: `1 compared, 0 mismatches, 0 unaccepted, 0 missing`; both engines record `fields.private = "77"` for the hidden-caller probe.
+- Follow-up: none
+
 ## promise.values_and_reactions
 
 - Date: 2026-11-23

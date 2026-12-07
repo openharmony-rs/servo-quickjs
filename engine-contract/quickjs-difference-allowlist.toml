@@ -102,15 +102,6 @@ status = "accepted"
 severity = "P3"
 
 [[difference]]
-id = "errors.get_scripted_caller_private_api"
-fields = ["fields.private"]
-reason = "Known shim defect (tracked in #33): JS_GetScriptedCallerPrivate reuses scripted_caller(), which honours HideScriptedCaller (error.rs:103-125), so the private value becomes undefined while the caller is hidden. Servo reads it from string timers (timers.rs:1127) after HideScriptedCaller."
-owner = "servo-quickjs"
-issue = "https://github.com/openharmony-rs/servo-quickjs/issues/33"
-status = "known-bug"
-severity = "P2"
-
-[[difference]]
 id = "errors.build_stack_string_api"
 panic = """assertion `left == right` failed: BuildStackString must format the captured frames
   left: "probeTarget@capture.js:2:8\\n@capture.js:4:12\\n"

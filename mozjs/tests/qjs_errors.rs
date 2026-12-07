@@ -14,10 +14,10 @@ use mozjs::jsapi::{
     SavedFrameResult, SavedFrameSelfHosted, StackCapture, StackFormat, TaggedColumnNumberOneOrigin,
     Value,
 };
-use mozjs::jsval::{JSVal, NullValue, ObjectValue, StringValue, UndefinedValue};
+use mozjs::jsval::{Int32Value, JSVal, NullValue, ObjectValue, StringValue, UndefinedValue};
 use mozjs::realm::AutoRealm;
 use mozjs::rooted;
-use mozjs::rust::wrappers2::JS_NewGlobalObject;
+use mozjs::rust::wrappers2::{JS_ExecuteScript, JS_GetScriptedCallerPrivate, JS_NewGlobalObject};
 use mozjs::rust::{
     describe_scripted_caller, error_info_from_exception_stack, evaluate_script,
     CompileOptionsWrapper, HandleObject as SafeHandleObject, JSEngine, RealmOptions, Runtime,
@@ -489,4 +489,93 @@ fn errors() {
     with_global(&engine, reports);
     with_global(&engine, stacks);
     with_global(&engine, dom_errors);
+    with_global(&engine, hidden_caller_private);
+}
+
+/// The hidden-caller script of `hidden_caller_private`: hiding the caller must not hide the
+/// script's private value.
+const HIDDEN_CALLER_PRIVATE_SCRIPT: &str = "hideCaller(); recordHiddenPrivate();";
+
+thread_local! {
+    static HIDDEN_CALLER_SEEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static HIDDEN_PRIVATE: RefCell<Option<i32>> = const { RefCell::new(None) };
+}
+
+/// `hideCaller()`: hides the scripted caller, as Servo's devtools and event-handler code do.
+unsafe extern "C" fn hide_caller(cx: *mut RawJSContext, _argc: u32, _vp: *mut Value) -> bool {
+    jsapi::HideScriptedCaller(cx);
+    true
+}
+
+/// `recordHiddenPrivate()`: records whether the scripted caller is still described, and the
+/// private value of the innermost scripted frame.
+unsafe extern "C" fn record_hidden_private(
+    cx: *mut RawJSContext,
+    _argc: u32,
+    _vp: *mut Value,
+) -> bool {
+    let mut cx = JSContext::from_ptr(NonNull::new(cx).unwrap());
+    let cx = &mut cx;
+    HIDDEN_CALLER_SEEN.with(|seen| seen.set(describe_scripted_caller(cx).is_ok()));
+    rooted!(&in(cx) let mut private = UndefinedValue());
+    JS_GetScriptedCallerPrivate(cx, private.handle_mut());
+    HIDDEN_PRIVATE.with(|p| {
+        *p.borrow_mut() = if private.get().is_undefined() {
+            None
+        } else {
+            Some(private.get().to_int32())
+        };
+    });
+    true
+}
+
+/// `JS_GetScriptedCallerPrivate` returns the script's private value even while the caller is
+/// hidden by `HideScriptedCaller`, while `describe_scripted_caller` keeps hiding the caller.
+fn hidden_caller_private(cx: &mut JSContext, global: SafeHandleObject) {
+    unsafe {
+        let global_obj = global.get();
+        for (name, native) in [
+            (
+                c"hideCaller",
+                hide_caller as unsafe extern "C" fn(_, _, _) -> _,
+            ),
+            (c"recordHiddenPrivate", record_hidden_private),
+        ] {
+            let function = jsapi::JS_GetFunctionObject(jsapi::JS_NewFunction(
+                cx.raw_cx(),
+                Some(native),
+                0,
+                0,
+                name.as_ptr(),
+            ));
+            assert!(jsapi::JS_SetProperty(
+                cx.raw_cx(),
+                handle(&global_obj),
+                name.as_ptr(),
+                handle(&ObjectValue(function))
+            ));
+        }
+        let options = CompileOptionsWrapper::new(cx, c"hidden-caller.js".to_owned(), 1);
+        rooted!(&in(cx) let script = jsapi::Compile1(
+            cx.raw_cx(),
+            options.ptr,
+            &mut mozjs::rust::transform_str_to_source_text(HIDDEN_CALLER_PRIVATE_SCRIPT),
+        ));
+        assert!(
+            !script.get().is_null(),
+            "compiling the hidden-caller script"
+        );
+        jsapi::SetScriptPrivate(script.get(), &Int32Value(77));
+        rooted!(&in(cx) let mut rval = UndefinedValue());
+        assert!(JS_ExecuteScript(cx, script.handle(), rval.handle_mut()));
+    }
+    assert!(
+        !HIDDEN_CALLER_SEEN.with(|seen| seen.get()),
+        "HideScriptedCaller hides the caller"
+    );
+    assert_eq!(
+        HIDDEN_PRIVATE.with(|p| *p.borrow()),
+        Some(77),
+        "the script private survives the hidden caller"
+    );
 }
