@@ -40,18 +40,6 @@ status = "accepted"
 severity = "P3"
 
 [[difference]]
-id = "eval.environment_chain"
-steps = ["environment_chain"]
-panic = """assertion `left == right` failed
-  left: 12
- right: 13"""
-reason = "Known shim defect (tracked in https://github.com/openharmony-rs/servo-ohos/issues/57): QuickJS wraps environment-chain scopes in append order, so a later appended outer scope shadows an earlier inner scope; SpiderMonkey gives earlier appends precedence."
-owner = "servo-quickjs"
-issue = "https://github.com/openharmony-rs/servo-ohos/issues/57"
-status = "known-bug"
-severity = "P2"
-
-[[difference]]
 id = "objects.core"
 fields = ["fields.regexp_syntax_error"]
 steps = ["property_keys"]
@@ -110,17 +98,6 @@ reason = "QuickJS reports the end of the call expression as the saved-frame colu
 owner = "servo-quickjs"
 status = "accepted"
 severity = "P3"
-
-[[difference]]
-id = "edge.eval.compile_and_environment"
-panic = """assertion `left == right` failed: inner scope must shadow the later appended outer scope
-  left: 12
- right: 13"""
-reason = "Known shim defect (tracked in https://github.com/openharmony-rs/servo-ohos/issues/57): QuickJS appends environment-chain scopes in the opposite order; the compiled function therefore sees 12 instead of 13."
-owner = "servo-quickjs"
-issue = "https://github.com/openharmony-rs/servo-ohos/issues/57"
-status = "known-bug"
-severity = "P2"
 
 [[difference]]
 id = "edge.promise.states_and_queue"

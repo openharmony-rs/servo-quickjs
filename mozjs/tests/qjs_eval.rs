@@ -80,8 +80,9 @@ fn compile_function_with_environment_chain() {
         ));
 
         let chain = EnvironmentChain::new(cx, SupportUnscopables::Yes);
-        chain.append(outer.get());
+        // SpiderMonkey gives earlier appends precedence, so the inner scope is appended first.
         chain.append(inner.get());
+        chain.append(outer.get());
 
         let body: Vec<u16> = "return a + b + event;".encode_utf16().collect();
         let args = [c"event".as_ptr()];
