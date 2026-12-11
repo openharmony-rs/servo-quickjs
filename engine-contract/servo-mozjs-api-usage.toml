@@ -456,7 +456,7 @@ status = "implemented"
 mode = "direct"
 provenance = [
   "components/script/dom/html/form_controls/htmlinputelement.rs:1371",
-  "components/script/dom/indexeddb/key.rs:273",
+  "components/script/dom/indexeddb/key.rs:276",
 ]
 
 [[entry]]
@@ -711,7 +711,8 @@ status = "implemented"
 mode = "direct"
 provenance = [
   "components/script/dom/console.rs:484",
-  "components/script/dom/indexeddb/key.rs:328",
+  "components/script/dom/indexeddb/key.rs:331",
+  "components/script/dom/indexeddb/key.rs:826",
   "components/script_bindings/observablearray.rs:249",
   "components/script_bindings/observablearray.rs:259",
   "components/script_bindings/observablearray.rs:308",
@@ -1278,9 +1279,9 @@ name = "IsArrayBufferObject"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/dom/indexeddb/key.rs:285",
-  "components/script/dom/indexeddb/key.rs:286",
-  "components/script/dom/indexeddb/key.rs:307",
+  "components/script/dom/indexeddb/key.rs:288",
+  "components/script/dom/indexeddb/key.rs:289",
+  "components/script/dom/indexeddb/key.rs:310",
   "components/script_bindings/buffer_source.rs:210",
   "components/script_bindings/buffer_source.rs:415",
 ]
@@ -1290,8 +1291,9 @@ name = "IsArrayObject"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/dom/indexeddb/key.rs:322",
-  "components/script/dom/indexeddb/key.rs:513",
+  "components/script/dom/indexeddb/key.rs:325",
+  "components/script/dom/indexeddb/key.rs:521",
+  "components/script/dom/indexeddb/key.rs:820",
   "components/script_bindings/conversions.rs:528",
 ]
 
@@ -1319,8 +1321,8 @@ name = "IsDetachedArrayBufferObject"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/dom/indexeddb/key.rs:287",
-  "components/script/dom/indexeddb/key.rs:299",
+  "components/script/dom/indexeddb/key.rs:290",
+  "components/script/dom/indexeddb/key.rs:302",
   "components/script_bindings/buffer_source.rs:332",
   "components/script_bindings/buffer_source.rs:336",
 ]
@@ -1473,6 +1475,8 @@ provenance = [
   "components/script/dom/html/form_controls/htmlinputelement.rs:2784",
   "components/script/dom/html/form_controls/htmlinputelement.rs:2804",
   "components/script/dom/html/form_controls/htmlinputelement.rs:2836",
+  "components/script/dom/indexeddb/key.rs:844",
+  "components/script/dom/indexeddb/key.rs:856",
   "components/script/dom/promise/promise.rs:320",
   "components/script/dom/promise/promise.rs:348",
   "components/script/dom/worklet/paintworkletglobalscope.rs:225",
@@ -1751,7 +1755,7 @@ name = "JS_GetArrayBufferViewBuffer"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/dom/indexeddb/key.rs:293",
+  "components/script/dom/indexeddb/key.rs:296",
   "components/script_bindings/buffer_source.rs:278",
   "components/script_bindings/buffer_source.rs:300",
   "components/script_bindings/buffer_source.rs:330",
@@ -1990,7 +1994,7 @@ name = "JS_GetStringLength"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/dom/indexeddb/key.rs:504",
+  "components/script/dom/indexeddb/key.rs:512",
 ]
 
 [[entry]]
@@ -2042,7 +2046,7 @@ status = "implemented"
 mode = "direct"
 provenance = [
   "JS_AlreadyHasOwnPropertyById",
-  "components/script/dom/indexeddb/key.rs:345",
+  "components/script/dom/indexeddb/key.rs:348",
   "components/script/dom/window/windowproxy.rs:1422",
   "has_own",
 ]
@@ -2090,7 +2094,7 @@ name = "JS_IndexToId"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/dom/indexeddb/key.rs:340",
+  "components/script/dom/indexeddb/key.rs:343",
 ]
 
 [[entry]]
@@ -2130,7 +2134,7 @@ name = "JS_IsArrayBufferViewObject"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/dom/indexeddb/key.rs:285",
+  "components/script/dom/indexeddb/key.rs:288",
   "components/script_bindings/buffer_source.rs:213",
   "components/script_bindings/buffer_source.rs:298",
   "components/script_bindings/buffer_source.rs:328",
@@ -2894,7 +2898,7 @@ mode = "direct"
 provenance = [
   "components/script/dom/html/form_controls/htmlinputelement.rs:1343",
   "components/script/dom/indexeddb/key.rs:58",
-  "components/script/dom/indexeddb/key.rs:582",
+  "components/script/dom/indexeddb/key.rs:590",
 ]
 
 [[entry]]
@@ -2988,7 +2992,7 @@ status = "implemented"
 mode = "direct"
 provenance = [
   "components/script/dom/html/form_controls/htmlinputelement.rs:1365",
-  "components/script/dom/indexeddb/key.rs:265",
+  "components/script/dom/indexeddb/key.rs:268",
 ]
 
 [[entry]]
@@ -3144,7 +3148,7 @@ name = "SameValue"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/dom/indexeddb/key.rs:231",
+  "components/script/dom/indexeddb/key.rs:234",
   "components/script/dom/node/customelementregistry.rs:1194",
 ]
 

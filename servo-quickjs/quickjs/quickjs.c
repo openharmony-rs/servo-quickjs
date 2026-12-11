@@ -40630,7 +40630,7 @@ static JSValue JS_ReadFunctionTag(BCReaderState *s)
     return JS_EXCEPTION;
 }
 
-static JSValue JS_ReadModule(BCReaderState *s)
+static JSValue JS_ReadModuleRec(BCReaderState *s)
 {
     JSContext *ctx = s->ctx;
     JSValue obj;
@@ -40647,6 +40647,11 @@ static JSValue JS_ReadModule(BCReaderState *s)
     m = js_new_module_def(ctx, module_name);
     if (!m)
         goto fail;
+    /* Servo: JS_ReadModule() gives the module's code its [[ScriptOrModule]] record */
+    if (s->script_or_module && !s->script_or_module->module) {
+        s->script_or_module->module = m;
+        m->script_or_module = js_dup_script_or_module(s->script_or_module);
+    }
     obj = JS_NewModuleValue(ctx, m);
     if (bc_get_leb128_int(s, &m->req_module_entries_count))
         goto fail;
@@ -40739,6 +40744,10 @@ static JSValue JS_ReadModule(BCReaderState *s)
     return obj;
  fail:
     if (m) {
+        /* Servo: js_free_module_def() clears script_or_module->module; clear it before the
+           record is freed, so it cannot be seen with a dangling module */
+        if (s->script_or_module && s->script_or_module->module == m)
+            s->script_or_module->module = NULL;
         JS_FreeValue(ctx, JS_MKPTR(JS_TAG_MODULE, m));
     }
     return JS_EXCEPTION;
@@ -41058,7 +41067,7 @@ static JSValue JS_ReadObjectRec(BCReaderState *s)
     case BC_TAG_MODULE:
         if (!s->allow_bytecode)
             goto invalid_tag;
-        obj = JS_ReadModule(s);
+        obj = JS_ReadModuleRec(s);
         break;
     case BC_TAG_OBJECT:
         obj = JS_ReadObjectTag(s);
@@ -41192,6 +41201,11 @@ static JSValue JS_ReadObject2(JSContext *ctx, const uint8_t *buf, size_t buf_len
     } else {
         obj = JS_ReadObjectRec(s);
     }
+    /* Servo: a failed JS_ReadModule() must not leave a record pointing at a freed module */
+    if (script_or_module && script_or_module->module &&
+        JS_VALUE_GET_TAG(obj) != JS_TAG_MODULE) {
+        script_or_module->module = NULL;
+    }
     bc_reader_free(s);
     return obj;
 }
@@ -41219,6 +41233,27 @@ JSValue JS_ReadScript(JSContext *ctx, const uint8_t *buf, size_t buf_len, int ev
     if (!JS_IsException(obj) && JS_VALUE_GET_TAG(obj) != JS_TAG_FUNCTION_BYTECODE) {
         JS_FreeValue(ctx, obj);
         return JS_ThrowTypeError(ctx, "not a script");
+    }
+    return obj;
+}
+
+/* Servo: reads a module written by JS_WriteObject(JS_WRITE_OBJ_BYTECODE), whose functions get a
+   new [[ScriptOrModule]] record, as a module that JS_Eval() compiles with 'eval_flags'
+   (JS_EVAL_FLAG_MUTED_ERRORS) */
+JSValue JS_ReadModule(JSContext *ctx, const uint8_t *buf, size_t buf_len, int eval_flags)
+{
+    JSScriptOrModule *sm;
+    JSValue obj;
+
+    sm = js_new_script_or_module(ctx, NULL);
+    if (!sm)
+        return JS_EXCEPTION;
+    sm->muted_errors = (eval_flags & JS_EVAL_FLAG_MUTED_ERRORS) != 0;
+    obj = JS_ReadObject2(ctx, buf, buf_len, JS_READ_OBJ_BYTECODE, sm);
+    js_free_script_or_module(ctx->rt, sm);
+    if (!JS_IsException(obj) && JS_VALUE_GET_TAG(obj) != JS_TAG_MODULE) {
+        JS_FreeValue(ctx, obj);
+        return JS_ThrowTypeError(ctx, "not a module");
     }
     return obj;
 }

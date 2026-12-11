@@ -161,7 +161,30 @@ The cost is memory: values stay alive until the end of the task. A build with `Q
 - When compiling fails, the frontend context keeps the source. `ConvertFrontendErrorsToRuntimeErrors` compiles it again in the caller's runtime, which throws the same error at the same position, or throws the first error again, with its type and message, if compiling succeeds there, as when the compiling thread's stack was too small.
 - `PrepareForInstantiate` and the instantiation storage do nothing.
 - `SetNativeStackQuota` limits the stack of a compilation from where it starts, which is near the top of the stack on `mozjs::offthread`'s threads; `ThreadStackQuotaForSize` gives nine tenths of the thread's stack.
-- **Not implemented** (Servo does not call them): compiling to a stencil with a context (`CompileGlobalScriptToStencil` taking a `JSContext`) or of a module, the other `CompileGlobalScriptToStencil` overloads, transcoding stencils (`DecodeStencil`), and reading a frontend context's errors and warnings (`GetFrontendErrorReport`, `HadFrontendOverRecursed`, `HadFrontendOutOfMemory`, `ClearFrontendErrors` and the warning accessors).
+- Script and module stencils can also be compiled with a `JSContext`, or with a caller's frontend
+  context (`CompileGlobalScriptToStencil` and `CompileModuleScriptToStencil`, and their UTF-16
+  forms). A module stencil is linked and evaluated like `CompileModule1`'s record.
+  `InstantiateModuleStencil` reads it in the current realm with a [[ScriptOrModule]] record, so
+  `import.meta` and module privates survive the round trip; instantiating a stencil with the entry
+  point of the other kind throws a TypeError.
+- `DecodeStencil` and `DecodeStencil1` decode the bytes `JS_WriteObject` wrote for a script or a
+  module and copy them, so the stencil does not borrow the caller's buffer. A temporary QuickJS
+  runtime validates the bytes with `JS_ReadObject` and reads the kind from the root tag; foreign,
+  corrupt or version-mismatched input returns `Failure_BadDecode` and leaves `stencilOut` null.
+  A decoded stencil has no source text. With an active debugger it is instantiated directly from
+  bytecode, so it has QuickJS's positions rather than SpiderMonkey's source positions and
+  sourceURL.
+- QuickJS compiles every function eagerly, so `StartCollectingDelazifications`,
+  `StartCollectingDelazifications1`, `FinishCollectingDelazifications` and
+  `FinishCollectingDelazifications1` only model SpiderMonkey's state machine. Start records the
+  caller's stencil, a second Start reports `AlreadyStarted`, and Finish returns that same stencil
+  with a transferred reference; Finish without Start throws a plain `Error`. No delazifications
+  are collected or added, and there is no asm.js support.
+- **Not implemented** (Servo does not call them): the `FrontendContext` forms of
+  `CompileGlobalScriptToStencil` (`CompileGlobalScriptToStencil2` and `...3`),
+  `AbortCollectingDelazifications`, and reading a frontend context's errors and warnings
+  (`GetFrontendErrorReport`, `HadFrontendOverRecursed`, `HadFrontendOutOfMemory`,
+  `ClearFrontendErrors` and the warning accessors).
 
 ## Strings
 
@@ -196,7 +219,7 @@ As SpiderMonkey does for web compatibility, formatted dates and times have U+002
 - `executeInGlobal` compiles in the debuggee's realm as a classic script (introduction type "debugger eval", URL "debugger eval code"), so global `let` bindings persist across evaluations. eval() and `Function()` code is reported too (Q48), with its `//# sourceURL` as `displayURL`.
 - Hooks: QuickJS calls the shim at breakpoints (Q45), when frames are entered and stop and when natives are called (Q46), only for frames of debuggee realms, and only while an emulation wants them: the enter hook while a debugger has `onEnterFrame`, the exit hook while a frame handle lives, the native call hook while a debugger has `onNativeCall`. A hook returning `null` terminates the debuggee (an uncatchable exception), also `onPop` (Q46) and eval code's `onNewScript` (Q48); QuickJS can't force a return, so other resumption values go on. A hook terminated while the shim tells it about a script the embedder compiles requests the interrupt again.
 - Frames: a `Debugger.Frame` is live while its QuickJS frame runs, and stops when it returns, throws or suspends, so a generator gets a new one after each resumption. `this` is the lexical one of arrow functions, and is coerced for sloppy functions. `frame.offset` is that of the breakpoint in a breakpoint or step, of the call in older frames.
-- Positions: while a debugger has a debuggee, the parser records where SpiderMonkey steps (Q49: statements, each initializer of a declaration, conditions, loop heads and updates), and a script's breakpoint positions are SpiderMonkey's: those, the closing brace of a function (unless dead code follows an explicit return) and the end of a script, which are breakpoints but not steps, and calls at SpiderMonkey's coordinates, found from the call instructions (Q47) and the source text; columns are in UTF-16 code units. They match Servo's devtools tests, which SpiderMonkey passes. Code compiled before has QuickJS's positions (where errors can be thrown). A stencil keeps its script's source, and while a debugger has a debuggee, instantiating it compiles the source again, so that external scripts, which Servo compiles off the main thread, have these positions and their `//# sourceURL` too.
+- Positions: while a debugger has a debuggee, the parser records where SpiderMonkey steps (Q49: statements, each initializer of a declaration, conditions, loop heads and updates), and a script's breakpoint positions are SpiderMonkey's: those, the closing brace of a function (unless dead code follows an explicit return) and the end of a script, which are breakpoints but not steps, and calls at SpiderMonkey's coordinates, found from the call instructions (Q47) and the source text; columns are in UTF-16 code units. They match Servo's devtools tests, which SpiderMonkey passes. Code compiled before has QuickJS's positions (where errors can be thrown). A script or module stencil keeps its source, and while a debugger has a debuggee, instantiating it compiles the source again, so that external scripts and modules, which Servo compiles off the main thread, have these positions and their `//# sourceURL` too.
 - Stepping: an `onStep` hook sets breakpoints at the step positions of the frame's script while the frame runs (the breakpoint table, Q45, keeps that linear); `onPop` is called with the frame's completion.
 - Environments: a frame's has the function's arguments and locals (all of them: QuickJS doesn't record which block scope a pc is in, so for a name declared twice, the one with a value), its parent the variables the function closes over, then the global lexical declarations and the global object. Uninitialized variables are `{uninitialized: true}`. `asEnvironment` of a global is its lexical environment.
 - `frame.eval` is direct eval in a `with` statement over a proxy of the frame's variables (assignments reach them), in a function of the debuggee's realm whose frames debuggers don't see and that has no bindings of its own: the proxy serves its lookups of the realm's own `eval` (`JS_GetIntrinsicEval`, whatever the page assigned) and of the code. It skips the CSP check; its `var` declarations stay in that function, and it runs as sloppy code, also in strict frames.
@@ -269,6 +292,7 @@ As SpiderMonkey does for web compatibility, formatted dates and times have U+002
 | Q54 | Add `JSDomStub`, a GC object for lazy DOM bindings, with the same class ID and opaque offsets as `JSObject`, a Rust reflector reference count, and support for tracing, finalization, and cycle collection. Materialization moves the opaque data and reflector references to the real object. Enable with the `lazy-binding` Cargo feature. | medium |
 | Q55 | Count DOM stubs and their bytes in `JS_ComputeMemoryUsage` and include them in the memory totals. | small |
 | Q56 | Add `JS_FreeRuntimeWithCallback` to sample memory after shutdown GC and after forced object cleanup. | small |
+| Q57 | `JS_ReadModule`: reads a module that `JS_WriteObject` wrote as bytecode, whose functions get a new [[ScriptOrModule]] record holding the module, with the muted-errors flag `JS_Eval` would give it, so that instantiating a module stencil keeps `import.meta`, module privates and debugger frame information. `JS_ReadObject` gives read functions no record | small |
 
 ## Not supported
 

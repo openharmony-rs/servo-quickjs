@@ -66,12 +66,36 @@ pub(crate) unsafe fn throw_error(
     let qctx = Cx::from_raw(cx).qctx();
     let fmt = c"%s".as_ptr();
     match kind {
-        root::JSExnType::JSEXN_TYPEERR => q::JS_ThrowTypeError(qctx, fmt, message.as_ptr()),
-        root::JSExnType::JSEXN_RANGEERR => q::JS_ThrowRangeError(qctx, fmt, message.as_ptr()),
-        root::JSExnType::JSEXN_SYNTAXERR => q::JS_ThrowSyntaxError(qctx, fmt, message.as_ptr()),
-        root::JSExnType::JSEXN_REFERENCEERR => {
-            q::JS_ThrowReferenceError(qctx, fmt, message.as_ptr())
+        root::JSExnType::JSEXN_ERR => {
+            let error = q::JS_NewError(qctx);
+            if q::JS_IsException(error) != 0 {
+                return;
+            }
+            let message = q::JS_NewString(qctx, message.as_ptr());
+            if q::JS_IsException(message) != 0 {
+                q::JS_FreeValue(qctx, error);
+                return;
+            }
+            if q::JS_SetPropertyStr(qctx, error, c"message".as_ptr(), message) < 0 {
+                q::JS_FreeValue(qctx, error);
+                return;
+            }
+            q::JS_Throw(qctx, error);
         }
-        _ => q::JS_ThrowInternalError(qctx, fmt, message.as_ptr()),
+        root::JSExnType::JSEXN_TYPEERR => {
+            q::JS_ThrowTypeError(qctx, fmt, message.as_ptr());
+        }
+        root::JSExnType::JSEXN_RANGEERR => {
+            q::JS_ThrowRangeError(qctx, fmt, message.as_ptr());
+        }
+        root::JSExnType::JSEXN_SYNTAXERR => {
+            q::JS_ThrowSyntaxError(qctx, fmt, message.as_ptr());
+        }
+        root::JSExnType::JSEXN_REFERENCEERR => {
+            q::JS_ThrowReferenceError(qctx, fmt, message.as_ptr());
+        }
+        _ => {
+            q::JS_ThrowInternalError(qctx, fmt, message.as_ptr());
+        }
     };
 }

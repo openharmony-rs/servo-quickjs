@@ -1489,6 +1489,8 @@ JSValue JS_ReadObject(JSContext *ctx, const uint8_t *buf, size_t buf_len,
                       int flags);
 /* Servo: a global script's bytecode, with a new [[ScriptOrModule]] record */
 JSValue JS_ReadScript(JSContext *ctx, const uint8_t *buf, size_t buf_len, int eval_flags);
+/* Servo: a module's bytecode, with a new [[ScriptOrModule]] record */
+JSValue JS_ReadModule(JSContext *ctx, const uint8_t *buf, size_t buf_len, int eval_flags);
 /* instantiate and evaluate a bytecode function. Only used when
    reading a script or module with JS_ReadObject() */
 JSValue JS_EvalFunction(JSContext *ctx, JSValue fun_obj);
