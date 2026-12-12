@@ -460,22 +460,22 @@ pub(crate) unsafe fn call_native(
         &mut on_heap
     };
     vp[0] = JSVal::from_qjs(func_obj);
-    vp[1] = if constructing {
-        JSVal {
+    // Ropes are flattened (and the flat copies pooled) so Rust never sees them.
+    let this = if constructing {
+        Some(JSVal {
             asBits_: root::JSWhyMagic::JS_IS_CONSTRUCTING as u64,
             tag: TAG_MAGIC,
-        }
+        })
     } else {
-        JSVal::from_qjs(this_val)
+        cx.flatten(this_val)
     };
-    for i in 0..argc as usize {
-        let arg = *argv.add(i);
-        // Ropes are flattened (and the flat copy retained) so Rust never sees them.
-        vp[2 + i] = if arg.tag() == q::JS_TAG_STRING_ROPE {
-            cx.retain(JSVal::from_qjs(arg))
-        } else {
-            JSVal::from_qjs(arg)
+    let args = (0..argc as usize).map(|i| cx.flatten(*argv.add(i)));
+    for (slot, v) in vp[1..].iter_mut().zip(std::iter::once(this).chain(args)) {
+        let Some(v) = v else {
+            cx.drain_pool(pool_mark);
+            return q::JS_EXCEPTION;
         };
+        *slot = v;
     }
     if constructing {
         // new.target

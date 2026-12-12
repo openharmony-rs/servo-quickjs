@@ -15,7 +15,7 @@ How it is built:
   - `jsval.rs` is rewritten on the QuickJS tags.
   - `PrivateValue(p)` is a `JS_TAG_FLOAT64` value whose bits are the pointer. It is never exposed to script.
 - **`*mut JSObject`** is the QuickJS object pointer, so `ObjectValue(o)` = `{ptr: o, tag: JS_TAG_OBJECT}`.
-- **`*mut JSString`** is a QuickJS `JSString*`. Ropes (`JS_TAG_STRING_ROPE`) are flattened before a `*mut JSString` is handed out (patch Q3).
+- **`*mut JSString`** is a QuickJS `JSString*`. Rust never sees a rope (`JS_TAG_STRING_ROPE`), so `to_string()` always finds a flat string (patch Q3's accessors read it): values the shim hands to Rust are flattened by `Cx::adopt` and `Cx::retain`, and values QuickJS lends to natives, proxy traps and hooks (`this` and the arguments, a trap's value and receiver, the CSP hook's strings) by `Cx::flatten`.
 - **`*mut JSContext`** points to the shim's per-runtime `Cx`: the QuickJS `JSRuntime`, the realm stack, the pending exception, and the autorelease pool. Natives, hooks and finalizers that run during a call into QuickJS reach the same `Cx` again, so the shim only takes shared references to it, and the state they change (pools, realm stack, microtask queue, hooks) is in cells (`engine/reentrant.rs`). The same holds for the data behind objects' opaque pointers (reserved slots, proxy and microtask data): accessors return shared references, and the fields that change are `Cell`s. HACKING.md ("Re-entrancy") has the rules.
 - **`*mut JS::Realm`** and **`*mut JS::Compartment`** both point to a `RealmData`: the QuickJS `JSContext` plus the global. There is one compartment per realm.
 
@@ -166,6 +166,7 @@ The cost is memory: values stay alive until the end of the task. A build with `Q
 ## Strings
 
 - `JS_GetLatin1StringCharsAndLength`, `JS_GetTwoByteStringCharsAndLength` and `JS_DeprecatedStringHasLatin1Chars` read QuickJS's 8- or 16-bit buffers directly (patch Q3 exports an accessor).
+- QuickJS concatenates lazily into a rope once strings are long: a suffix of more than 512 characters, or any suffix of a rope or of a string of more than 8192. Ropes are flattened before Rust sees them (see "Values and pointers"). Flattening allocates; when `Cx::flatten` fails, the native call, trap or hook it was for fails with QuickJS's out-of-memory exception.
 - `JS_NewStringCopyN`, `JS_NewUCStringCopyN` and `JS_NewStringCopyUTF8N` are copies.
 - External strings (`JS_NewExternalStringLatin1`/`UCString`) are copies too, so they save no memory.
 - Pinned atoms (`JS_AtomizeAndPinString(N)`) are kept by the pool, i.e. only until the end of the task. `PropertySpecNameToPermanentId` leaks one atom reference per call.

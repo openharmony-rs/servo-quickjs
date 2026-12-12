@@ -694,6 +694,11 @@ impl Trap {
         trap_failed(self.ctx);
         -1
     }
+
+    /// A value for the traps (see `Cx::flatten`); a flattened rope lives until the trap returns.
+    fn flatten(&self, v: q::JSValue) -> Option<JSVal> {
+        cx_of(self.ctx).flatten(v)
+    }
 }
 
 impl Drop for Trap {
@@ -753,7 +758,7 @@ unsafe fn to_qjs_desc(
 /// A QuickJS `[[DefineOwnProperty]]` request as a SpiderMonkey descriptor (borrowing the values).
 fn from_qjs_desc(
     flags: c_int,
-    val: q::JSValue,
+    val: JSVal,
     getter: q::JSValue,
     setter: q::JSValue,
 ) -> root::JS::PropertyDescriptor {
@@ -773,7 +778,7 @@ fn from_qjs_desc(
     }
     if flags & q::JS_PROP_HAS_VALUE != 0 {
         desc.set_hasValue_(true);
-        desc.value_ = JSVal::from_qjs(val);
+        desc.value_ = val;
     }
     if flags & q::JS_PROP_HAS_GET != 0 {
         desc.set_hasGetter_(true);
@@ -887,6 +892,9 @@ unsafe extern "C" fn proxy_define_own_property(
     flags: c_int,
 ) -> c_int {
     let t = Trap::new(ctx, this_obj);
+    let Some(val) = t.flatten(val) else {
+        return t.failed();
+    };
     let desc = from_qjs_desc(flags, val, getter, setter);
     let mut result = new_op_result();
     if !t
@@ -983,11 +991,12 @@ unsafe extern "C" fn proxy_get_property(
         Unshadowed::No => {}
     }
     let t = Trap::new(ctx, obj);
+    let Some(receiver) = t.flatten(receiver) else {
+        t.failed();
+        return q::JS_EXCEPTION;
+    };
     let mut vp = UndefinedValue();
-    if !t
-        .proxy
-        .get(&JSVal::from_qjs(receiver), &from_atom(atom), &mut vp)
-    {
+    if !t.proxy.get(&receiver, &from_atom(atom), &mut vp) {
         t.failed();
         return q::JS_EXCEPTION;
     }
@@ -1011,13 +1020,17 @@ unsafe extern "C" fn proxy_set_property(
         Unshadowed::No => {}
     }
     let t = Trap::new(ctx, obj);
+    let Some(value) = t.flatten(value) else {
+        return t.failed();
+    };
+    let Some(receiver) = t.flatten(receiver) else {
+        return t.failed();
+    };
     let mut result = new_op_result();
-    if !t.proxy.set(
-        &from_atom(atom),
-        &JSVal::from_qjs(value),
-        &JSVal::from_qjs(receiver),
-        &mut result,
-    ) {
+    if !t
+        .proxy
+        .set(&from_atom(atom), &value, &receiver, &mut result)
+    {
         return t.failed();
     }
     if op_ok(&result) {

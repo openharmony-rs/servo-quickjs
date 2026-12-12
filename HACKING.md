@@ -37,7 +37,7 @@ Design: `docs/design.md`. Read it first.
   - Atoms work the same way: `cx.adopt_atom`, `JS_FreeAtomRT`.
 - **Counted storage** (`Heap<T>`, reserved slots, anything kept beyond the task) holds exactly one reference. Only such storage may be marked during `gc_mark`; marking anything else causes use-after-free.
 - **Strings.**
-  - Rust never sees a rope: `cx.adopt`/`cx.retain` flatten them.
+  - Rust never sees a rope: `cx.adopt`/`cx.retain` flatten them, and so does `cx.flatten`, for values QuickJS lends to Rust (a native's `this` and arguments, a trap's value or receiver, a hook's arguments).
   - Create strings with `JS_NewStringLatin1` / `JS_NewStringUTF16` (patch Q3) or `JS_NewStringLen` (UTF-8).
   - Read them with `JS_GetStringData`.
 - **Exceptions.** On failure, return `false` / null with a QuickJS exception pending (`JS_Throw*`). A `false` without an exception means uncatchable termination.

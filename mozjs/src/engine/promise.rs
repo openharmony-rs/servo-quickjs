@@ -935,26 +935,32 @@ unsafe extern "C" fn can_compile_strings(
     let Some(allows) = (*cx.hooks.security_callbacks.get()).contentSecurityPolicyAllows else {
         return 1;
     };
-    let entered = enter_qctx(cx, ctx);
-    let code_string = cx.retain(JSVal::from_qjs(code)).to_string();
+    // The callback borrows the values, with ropes flattened.
+    let Some(code) = cx.flatten(code) else {
+        return -1;
+    };
+    let code_string = code.to_string();
     let mut parameter_strings: Vec<*mut root::JSString> = Vec::new();
     let mut parameter_args: Vec<JSVal> = Vec::new();
     let (compilation_type, body_string, body_arg) = if kind == q::JS_COMPILE_FUNCTION {
-        let params = (argc as usize).saturating_sub(1);
-        for i in 0..params {
-            parameter_strings.push(cx.retain(JSVal::from_qjs(*arg_strings.add(i))).to_string());
-            parameter_args.push(JSVal::from_qjs(*args.add(i)));
+        for i in 0..argc as usize {
+            let Some(s) = cx.flatten(*arg_strings.add(i)) else {
+                return -1;
+            };
+            let Some(arg) = cx.flatten(*args.add(i)) else {
+                return -1;
+            };
+            parameter_strings.push(s.to_string());
+            parameter_args.push(arg);
         }
-        let (body_string, body_arg) = if argc > 0 {
-            let body = cx
-                .retain(JSVal::from_qjs(*arg_strings.add(params)))
-                .to_string();
-            (body, JSVal::from_qjs(*args.add(params)))
-        } else {
-            let empty = cx
-                .adopt(q::JS_NewStringLen(ctx, c"".as_ptr(), 0))
-                .to_string();
-            (empty, UndefinedValue())
+        let (body_string, body_arg) = match (parameter_strings.pop(), parameter_args.pop()) {
+            (Some(body), Some(arg)) => (body, arg),
+            _ => {
+                let empty = cx
+                    .adopt(q::JS_NewStringLen(ctx, c"".as_ptr(), 0))
+                    .to_string();
+                (empty, UndefinedValue())
+            }
         };
         (root::JS::CompilationType::Function, body_string, body_arg)
     } else {
@@ -964,9 +970,17 @@ unsafe extern "C" fn can_compile_strings(
             root::JS::CompilationType::IndirectEval
         };
         // The argument itself, which differs from the code for an object such as a TrustedScript.
-        let body_arg = if argc > 0 { *args } else { code };
-        (compilation_type, code_string, JSVal::from_qjs(body_arg))
+        let body_arg = if argc > 0 {
+            cx.flatten(*args)
+        } else {
+            Some(code)
+        };
+        let Some(body_arg) = body_arg else {
+            return -1;
+        };
+        (compilation_type, code_string, body_arg)
     };
+    let entered = enter_qctx(cx, ctx);
     let mut can_compile = false;
     let ok = allows(
         cx.as_raw(),

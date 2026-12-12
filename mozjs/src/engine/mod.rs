@@ -191,6 +191,22 @@ impl Cx {
         JSVal::from_qjs(qv)
     }
 
+    /// A value QuickJS lends to Rust (an argument, a trap's value or receiver): unchanged, except
+    /// that a rope is flattened and the flat string kept until the pool is drained. `None`, with
+    /// an exception pending, if flattening fails.
+    #[cfg_attr(qjs_pool_stats, track_caller)]
+    pub fn flatten(&self, qv: q::JSValue) -> Option<JSVal> {
+        if qv.tag() != q::JS_TAG_STRING_ROPE {
+            return Some(JSVal::from_qjs(qv));
+        }
+        let flat = unsafe { q::JS_ToString(self.qctx(), qv) };
+        if flat.tag() == q::JS_TAG_EXCEPTION {
+            return None;
+        }
+        self.push_pool(flat, Pooled::Borrowed);
+        Some(JSVal::from_qjs(flat))
+    }
+
     /// Takes over a reference to `qv` until the pool is drained.
     #[cfg_attr(qjs_pool_stats, track_caller)]
     #[cfg_attr(not(qjs_pool_stats), allow(unused_variables))]
