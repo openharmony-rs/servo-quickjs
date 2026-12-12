@@ -27,6 +27,10 @@ test-no-debugger *args:
 test-verify *args:
     QJS_VERIFY_TRACING=1 CARGO_TARGET_DIR={{target}} cargo test -p mozjs {{args}} -- {{by_design}}
 
+# Run the tests with a rope for every string concatenation (`rope-stress`), in a separate target dir.
+test-rope-stress *args:
+    CARGO_TARGET_DIR={{target}}/rope-stress cargo test -p mozjs --features rope-stress {{args}} -- {{by_design}}
+
 # Run the tests with autorelease pool statistics (`engine/pool_stats.rs`), in a separate target dir.
 test-pool-stats *args:
     QJS_POOL_STATS=1 CARGO_TARGET_DIR={{target}}/pool-stats cargo test -p mozjs {{args}} -- {{by_design}}

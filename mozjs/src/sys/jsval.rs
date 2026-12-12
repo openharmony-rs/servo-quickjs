@@ -301,9 +301,13 @@ impl JSVal {
         unsafe { std::mem::transmute::<JSVal, q::JSValue>(self) }
     }
 
-    /// Wraps a `servo_quickjs::JSValue` (no reference count change).
+    /// Wraps a `servo_quickjs::JSValue` (no reference count change). It must not be a rope: Rust
+    /// gets values through `Cx::adopt`, `Cx::retain` or `Cx::flatten`, which flatten them.
     #[inline(always)]
     pub fn from_qjs(v: q::JSValue) -> JSVal {
+        if cfg!(any(debug_assertions, feature = "rope-stress")) {
+            assert!(v.tag() != q::JS_TAG_STRING_ROPE, "a rope reached Rust");
+        }
         unsafe { std::mem::transmute::<q::JSValue, JSVal>(v) }
     }
 }

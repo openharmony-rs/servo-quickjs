@@ -23,6 +23,9 @@ lazy-binding = ["servo-quickjs/lazy-binding"]
 # Without it, the shim and QuickJS carry no debugger code. Servo builds turn it on with
 # `SERVO_QUICKJS_DEBUGGER=1` instead, as SpiderMonkey's mozjs has no such feature.
 debugger = ["servo-quickjs/debugger"]
+# QuickJS makes a rope of every concatenation, and a rope that reaches Rust panics in release builds
+# too: `just test-rope-stress`, or a Servo build (`--features js/rope-stress`) to run WPT with.
+rope-stress = ["servo-quickjs/rope-stress"]
 # Accepted for compatibility with Servo's feature forwarding; no effect on QuickJS.
 crown = []
 debugmozjs = []

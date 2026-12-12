@@ -37,7 +37,7 @@ Design: `docs/design.md`. Read it first.
   - Atoms work the same way: `cx.adopt_atom`, `JS_FreeAtomRT`.
 - **Counted storage** (`Heap<T>`, reserved slots, anything kept beyond the task) holds exactly one reference. Only such storage may be marked during `gc_mark`; marking anything else causes use-after-free.
 - **Strings.**
-  - Rust never sees a rope: `cx.adopt`/`cx.retain` flatten them, and so does `cx.flatten`, for values QuickJS lends to Rust (a native's `this` and arguments, a trap's value or receiver, a hook's arguments).
+  - Rust never sees a rope: `cx.adopt`/`cx.retain` flatten them, and so does `cx.flatten`, for values QuickJS lends to Rust (a native's `this` and arguments, a trap's value or receiver, a hook's arguments). `JSVal::from_qjs` asserts it in debug builds.
   - Create strings with `JS_NewStringLatin1` / `JS_NewStringUTF16` (patch Q3) or `JS_NewStringLen` (UTF-8).
   - Read them with `JS_GetStringData`.
 - **Exceptions.** On failure, return `false` / null with a QuickJS exception pending (`JS_Throw*`). A `false` without an exception means uncatchable termination.
@@ -73,7 +73,7 @@ from the shim workspace when a C API signature changes. Set
 
 ## Testing
 
-- `just test` (`QJS_TARGET_DIR` sets the target dir), and `just test-verify` with the tracing verifier.
+- `just test` (`QJS_TARGET_DIR` sets the target dir), `just test-verify` with the tracing verifier, and `just test-rope-stress` with a rope for every string concatenation.
 - The mozjs 0.26.14 tests are in `mozjs/tests/` (see `mozjs/upstream-tests/README.md` for the local changes).
 - Add focused tests for your area as `mozjs/tests/qjs_<area>.rs`.
 - `qjs_intl` expects ICU 74's data, on Linux the system ICU's (Ubuntu 24.04's).

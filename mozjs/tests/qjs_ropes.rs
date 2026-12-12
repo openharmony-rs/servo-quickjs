@@ -204,7 +204,7 @@ unsafe fn new_proxy(cx: &mut JSContext, with_set: bool) -> *mut JSObject {
 
 const BIG: &str = "var big = 'a'.repeat(8193);";
 
-/// The tests' strings are ropes.
+/// The tests' strings are ropes, and with `rope-stress` short concatenations are too.
 #[test]
 fn concatenations_are_ropes() {
     unsafe {
@@ -217,6 +217,12 @@ fn concatenations_are_ropes() {
             tag
         };
         assert_eq!(tag(c"'a'.repeat(8193) + 'b'"), qjs::JS_TAG_STRING_ROPE);
+        let short = if cfg!(feature = "rope-stress") {
+            qjs::JS_TAG_STRING_ROPE
+        } else {
+            qjs::JS_TAG_STRING
+        };
+        assert_eq!(tag(c"'a' + 'b'"), short);
         qjs::JS_FreeContext(ctx);
         qjs::JS_FreeRuntime(rt);
     }
