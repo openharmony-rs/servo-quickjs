@@ -216,6 +216,14 @@ typedef enum JSErrorEnum {
 #define JS_STRING_ROPE_SHORT_LEN  512
 /* specific threshold for initial rope use */
 #define JS_STRING_ROPE_SHORT2_LEN 8192
+/* Servo: with CONFIG_ROPE_STRESS, every concatenation of non-empty strings makes a rope, so that
+   tests reach the embedder's handling of ropes (Q57) */
+#ifdef CONFIG_ROPE_STRESS
+#undef JS_STRING_ROPE_SHORT_LEN
+#define JS_STRING_ROPE_SHORT_LEN 0
+#undef JS_STRING_ROPE_SHORT2_LEN
+#define JS_STRING_ROPE_SHORT2_LEN 0
+#endif
 /* rope depth at which we rebalance */
 #define JS_STRING_ROPE_MAX_DEPTH 60
 

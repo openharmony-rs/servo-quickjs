@@ -46,6 +46,9 @@ fn main() {
     if std::env::var_os("CARGO_FEATURE_LAZY_BINDING").is_some() {
         build.define("CONFIG_LAZY_BINDING", None);
     }
+    if std::env::var_os("CARGO_FEATURE_ROPE_STRESS").is_some() {
+        build.define("CONFIG_ROPE_STRESS", None);
+    }
     build.compile("quickjs");
     println!("cargo:rerun-if-changed=quickjs");
     println!("cargo:rerun-if-changed=src/static_wrappers.c");

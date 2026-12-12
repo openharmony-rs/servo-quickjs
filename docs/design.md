@@ -270,6 +270,7 @@ As SpiderMonkey does for web compatibility, formatted dates and times have U+002
 | Q54 | Add `JSDomStub`, a GC object for lazy DOM bindings, with the same class ID and opaque offsets as `JSObject`, a Rust reflector reference count, and support for tracing, finalization, and cycle collection. Materialization moves the opaque data and reflector references to the real object. Enable with the `lazy-binding` Cargo feature. | medium |
 | Q55 | Count DOM stubs and their bytes in `JS_ComputeMemoryUsage` and include them in the memory totals. | small |
 | Q56 | Add `JS_FreeRuntimeWithCallback` to sample memory after shutdown GC and after forced object cleanup. | small |
+| Q57 | `CONFIG_ROPE_STRESS` (the `rope-stress` feature): every concatenation of non-empty strings makes a rope, so that tests reach the embedder's handling of ropes. Off by default | small |
 
 ## Not supported
 

@@ -17,6 +17,8 @@ lazy-binding = []
 debugger = []
 # Print objects still alive when a runtime is freed (QuickJS DUMP_LEAKS).
 dump-leaks = []
+# Every concatenation of non-empty strings makes a rope (Q57), for tests.
+rope-stress = []
 
 [build-dependencies]
 cc = "1.2"
