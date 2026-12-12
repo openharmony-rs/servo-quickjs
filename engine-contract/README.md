@@ -66,7 +66,8 @@ The main commands and their files:
 | --- | --- | --- |
 | `scan-mozjs-surface` | bindgen + shim, then Servo source | `mozjs-api-snapshot.toml`, `mozjs-api-changes.toml`, `servo-mozjs-api-usage.toml` |
 | `prepare-mozjs-upgrade` | the shim checkout, both surfaces | the three files above, both mozjs pins, and a case list |
-| `check-servo-mozjs-api-usage` | Servo source + `servo-mozjs-api-usage.toml` | nothing (check only) |
+| `check-servo-mozjs-api-usage` | Servo source + `servo-mozjs-api-usage.toml` + `servo-mozjs-todo-allowlist.toml` | nothing (check only) |
+| `check-servo-mozjs-todo-usage` | `servo-mozjs-api-usage.toml` + snapshot + `servo-mozjs-todo-allowlist.toml` | nothing (check only) |
 | `run-spidermonkey-contract` | contract cases | `spidermonkey-contract-results.jsonl` |
 | `run-quickjs-contract` | contract cases | `quickjs-contract-results.jsonl` |
 | `run-quickjs-against-golden` | contract cases + checked-in SpiderMonkey results | QuickJS results, comparison |
@@ -202,6 +203,20 @@ for debugging the individual stages.
 subcommand. `scope_manifest.py` owns `servo-mozjs-api-usage.toml`, because it merges the reviewed
 usage list and classifies `direct`/`indirect`. Do not generate the scope file from `scan_scope.py`.
 
+## Unimplemented entries Servo uses
+
+`mozjs/stub_bindings.py` turns every entry the shim does not implement into a stub that panics
+when it is called (`todo` in the snapshot). Servo must not use one unless
+`servo-mozjs-todo-allowlist.toml` lists it, keyed like the snapshot, with the `reason` Servo
+cannot reach it on QuickJS. `unreachable_while` names the entries that reason relies on staying
+unimplemented, such as the callback registration that the shim ignores.
+
+`check-servo-mozjs-todo-usage` checks the checked-in usage file and needs no Servo checkout; it
+also fails when a usage status disagrees with the snapshot. `check-servo-mozjs-api-usage` runs the
+same check on a fresh scan. Both fail on an unlisted `todo` entry Servo uses, and on a listed entry
+that Servo no longer uses, that is no longer `todo`, or whose `unreachable_while` entry is
+implemented now, so the list cannot outlive its reasons.
+
 ## Upgrading mozjs
 
 A developer upgrading the `mozjs` version needs four steps. The first one is a single command that
@@ -312,6 +327,7 @@ engine-contract/tools/run.sh check-mozjs-api-snapshot # internal: snapshot match
 engine-contract/tools/run.sh scan-mozjs-api # internal: snapshot and changes only
 engine-contract/tools/run.sh scan-servo-mozjs-api-usage # internal: usage only
 engine-contract/tools/run.sh check-servo-mozjs-api-usage # servo-mozjs-api-usage.toml matches Servo usage
+engine-contract/tools/run.sh check-servo-mozjs-todo-usage # Servo uses no unlisted todo entry
 engine-contract/tools/run.sh check-contract-case-coverage # inventory, usage, and case coverage
 engine-contract/tools/run.sh check-quickjs-shim-fixes # removed differences have fix records
 engine-contract/tools/run.sh run-tool-tests # manifest tool tests in tools/tests

@@ -4,7 +4,10 @@
 
 import collections
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 
 
@@ -107,9 +110,6 @@ class ReviewedUsageTest(unittest.TestCase):
         self.assertIn('arity = 1\nsource = "jsapi"', rendered)
 
     def test_records_the_scanned_servo_commit(self):
-        import subprocess
-        import tempfile
-
         rendered = scope_manifest.render_scope(
             {
                 "manifest": {},
@@ -251,8 +251,6 @@ fn real(cx: &mut JSContext) -> bool {
         self.assertNotIn("JS_NewPlainObject", calls)
 
     def test_call_path_selects_the_bindgen_source(self):
-        import tempfile
-
         with tempfile.TemporaryDirectory() as root:
             with open(os.path.join(root, "proxy.rs"), "w", encoding="utf-8") as handle:
                 handle.write(
@@ -295,8 +293,6 @@ signature = "() -> ()"
 """
 
     def summarize(self, servo_source):
-        import tempfile
-
         with tempfile.TemporaryDirectory() as root:
             files = {
                 "servo/components/script/Cargo.toml": "",
@@ -342,6 +338,197 @@ signature = "() -> ()"
     def test_use_that_does_not_name_a_source_fails(self):
         with self.assertRaisesRegex(SystemExit, "NewProxyObject at components/script/lib.rs:1"):
             self.summarize("fn f() { js::rust::NewProxyObject(cx, a, b, c, d, false); }\n")
+
+
+DISPATCH = ("DispatchableRun", 3, "gluebindings")
+PROXY_JSAPI = ("NewProxyObject", 5, "jsapi")
+PROXY_GLUE = ("NewProxyObject", 6, "gluebindings")
+
+
+def todo_inventory(dispatch="todo", guard="empty"):
+    return {
+        "NewProxyObject": PROXY_OVERLOADS,
+        "DispatchableRun": [inventory_entry(*DISPATCH, dispatch)],
+        "SetUpEventLoopDispatch": [
+            inventory_entry("SetUpEventLoopDispatch", 5, "gluebindings", guard)
+        ],
+    }
+
+
+def allowed(key, **fields):
+    name, arity, source = key
+    return {key: {"name": name, "arity": arity, "source": source, "reason": "unreachable", **fields}}
+
+
+class TodoAllowlistTest(unittest.TestCase):
+    def test_used_todo_entry_fails(self):
+        problems = scope_manifest.todo_problems({DISPATCH: ["a.rs:1"]}, todo_inventory(), {})
+        self.assertEqual(
+            problems,
+            ["Servo uses DispatchableRun(3) [gluebindings], which panics on QuickJS: a.rs:1"],
+        )
+
+    def test_allowlisted_todo_entry_passes(self):
+        problems = scope_manifest.todo_problems(
+            {DISPATCH: ["a.rs:1"]}, todo_inventory(), allowed(DISPATCH)
+        )
+        self.assertEqual(problems, [])
+
+    def test_entry_servo_no_longer_uses_is_stale(self):
+        problems = scope_manifest.todo_problems({}, todo_inventory(), allowed(DISPATCH))
+        self.assertEqual(
+            problems,
+            ["allowlisted DispatchableRun(3) [gluebindings] is stale: Servo no longer uses it"],
+        )
+
+    def test_entry_the_shim_implements_now_is_stale(self):
+        problems = scope_manifest.todo_problems(
+            {DISPATCH: ["a.rs:1"]}, todo_inventory(dispatch="implemented"), allowed(DISPATCH)
+        )
+        self.assertEqual(
+            problems,
+            ["allowlisted DispatchableRun(3) [gluebindings] is stale: it is implemented now"],
+        )
+
+    def test_entry_unknown_to_the_inventory_fails(self):
+        key = ("Gone", 1, "jsapi")
+        problems = scope_manifest.todo_problems({key: ["a.rs:1"]}, todo_inventory(), allowed(key))
+        self.assertEqual(problems, ["allowlisted Gone(1) [jsapi] is not in the mozjs API inventory"])
+
+    def test_implemented_guard_fails(self):
+        entry = allowed(DISPATCH, unreachable_while=["SetUpEventLoopDispatch"])
+        usage = {DISPATCH: ["a.rs:1"]}
+        self.assertEqual(scope_manifest.todo_problems(usage, todo_inventory(), entry), [])
+
+        problems = scope_manifest.todo_problems(usage, todo_inventory(guard="implemented"), entry)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("unreachable only while SetUpEventLoopDispatch is not implemented", problems[0])
+
+    def test_overloads_are_allowlisted_separately(self):
+        inventory = todo_inventory()
+        self.assertEqual(scope_manifest.todo_problems({PROXY_GLUE: ["a.rs:1"]}, inventory, {}), [])
+        self.assertEqual(
+            scope_manifest.todo_problems({PROXY_JSAPI: ["a.rs:1"]}, inventory, {}),
+            ["Servo uses NewProxyObject(5) [jsapi], which panics on QuickJS: a.rs:1"],
+        )
+        self.assertEqual(
+            scope_manifest.todo_problems({PROXY_GLUE: ["a.rs:1"]}, inventory, allowed(PROXY_JSAPI)),
+            ["allowlisted NewProxyObject(5) [jsapi] is stale: Servo no longer uses it"],
+        )
+
+
+class TodoAllowlistFileTest(unittest.TestCase):
+    SNAPSHOT = """
+[[api]]
+name = "DispatchableRun"
+arity = 3
+source = "gluebindings"
+status = "todo"
+signature = "() -> ()"
+reason = "qjs_todo!"
+
+[[api]]
+name = "Plain"
+arity = 1
+source = "jsapi"
+status = "implemented"
+signature = "() -> ()"
+"""
+
+    USAGE = """
+[scope]
+servo_commit = "0123abc"
+entries = 2
+
+[[entry]]
+name = "DispatchableRun"
+arity = 3
+source = "gluebindings"
+status = "{status}"
+mode = "direct"
+provenance = ["components/script/runtime/script_runtime.rs:1408"]
+
+[[entry]]
+name = "Plain"
+arity = 1
+source = "jsapi"
+status = "implemented"
+mode = "direct"
+provenance = ["components/script/a.rs:1"]
+"""
+
+    ALLOWED = """
+[[entry]]
+name = "DispatchableRun"
+arity = 3
+source = "gluebindings"
+reason = "nothing dispatches to Servo"
+"""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = self.temporary.name
+        self.tools = os.path.join(self.root, "engine-contract", "tools")
+        os.makedirs(self.tools)
+        source_tools = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for name in ("run.sh", "scope_manifest.py", "scan_scope.py"):
+            shutil.copy(os.path.join(source_tools, name), os.path.join(self.tools, name))
+        self.write("mozjs-api-snapshot.toml", self.SNAPSHOT)
+        self.write("servo-mozjs-api-usage.toml", self.USAGE.format(status="todo"))
+
+    def write(self, name, body):
+        path = os.path.join(self.root, "engine-contract", name)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(body)
+        return path
+
+    def run_check(self):
+        return subprocess.run(
+            [os.path.join(self.tools, "run.sh"), "check-servo-mozjs-todo-usage"],
+            cwd=self.root,
+            env={key: value for key, value in os.environ.items() if key != "SERVO_DIR"},
+            text=True,
+            capture_output=True,
+        )
+
+    def test_run_sh_fails_until_the_todo_entry_is_allowlisted(self):
+        completed = self.run_check()
+        self.assertEqual(completed.returncode, 1, completed.stdout)
+        self.assertIn(
+            "Servo uses DispatchableRun(3) [gluebindings], which panics on QuickJS: "
+            "components/script/runtime/script_runtime.rs:1408",
+            completed.stderr,
+        )
+
+        self.write("servo-mozjs-todo-allowlist.toml", self.ALLOWED)
+        completed = self.run_check()
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("Servo uses 1 todo entries, all allowlisted", completed.stdout)
+
+    def test_usage_status_must_match_the_snapshot(self):
+        self.write("servo-mozjs-api-usage.toml", self.USAGE.format(status="implemented"))
+        self.write("servo-mozjs-todo-allowlist.toml", self.ALLOWED)
+        completed = self.run_check()
+        self.assertEqual(completed.returncode, 1, completed.stdout)
+        self.assertIn(
+            "DispatchableRun(3) [gluebindings] is implemented, but the snapshot says todo",
+            completed.stderr,
+        )
+
+    def test_allowlist_entry_needs_a_reason(self):
+        path = self.write(
+            "servo-mozjs-todo-allowlist.toml",
+            '[[entry]]\nname = "DispatchableRun"\narity = 3\nsource = "gluebindings"\n',
+        )
+        with self.assertRaisesRegex(SystemExit, "has no reason"):
+            scope_manifest.load_todo_allowlist(path)
+        self.write("servo-mozjs-todo-allowlist.toml", self.ALLOWED.replace("nothing dispatches to Servo", " "))
+        with self.assertRaisesRegex(SystemExit, "has an empty reason"):
+            scope_manifest.load_todo_allowlist(path)
+        self.write("servo-mozjs-todo-allowlist.toml", self.ALLOWED + self.ALLOWED)
+        with self.assertRaisesRegex(SystemExit, "duplicate entry DispatchableRun"):
+            scope_manifest.load_todo_allowlist(path)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,53 @@
+# mozjs entries Servo uses although they are `todo` on QuickJS.
+#
+# A `todo` entry is a stub that panics ("`NAME` is not implemented") when it is called.
+# `tools/run.sh check-servo-mozjs-todo-usage` fails when Servo's usage has a `todo` entry that is
+# not listed here, and when a listed entry is no longer used by Servo or no longer `todo`.
+# List an entry only when Servo cannot reach it on QuickJS, and say why in `reason`.
+# `unreachable_while` names the entries that reason relies on staying unimplemented: once one of
+# them is implemented, the check fails until the entry is reviewed again.
+
+[[entry]]
+name = "DispatchableRun"
+arity = 3
+source = "gluebindings"
+reason = """Servo calls it only from Runnable::run (components/script/runtime/script_runtime.rs), \
+which only the dispatch_to_event_loop callback runs. Servo registers that callback with \
+SetUpEventLoopDispatch, which the shim ignores, so no task is ever dispatched to Servo."""
+unreachable_while = ["SetUpEventLoopDispatch"]
+
+[[entry]]
+name = "StreamConsumerConsumeChunk"
+arity = 3
+source = "gluebindings"
+reason = """WebAssembly streaming compilation. Servo only creates a StreamConsumer \
+(components/script/runtime/script_runtime.rs) in the consume_stream callback it registers with \
+InitConsumeStreamCallback, which the shim ignores; QuickJS has no WebAssembly."""
+unreachable_while = ["InitConsumeStreamCallback"]
+
+[[entry]]
+name = "StreamConsumerNoteResponseURLs"
+arity = 3
+source = "gluebindings"
+reason = """WebAssembly streaming compilation. Servo only creates a StreamConsumer \
+(components/script/runtime/script_runtime.rs) in the consume_stream callback it registers with \
+InitConsumeStreamCallback, which the shim ignores; QuickJS has no WebAssembly."""
+unreachable_while = ["InitConsumeStreamCallback"]
+
+[[entry]]
+name = "StreamConsumerStreamEnd"
+arity = 1
+source = "gluebindings"
+reason = """WebAssembly streaming compilation. Servo only creates a StreamConsumer \
+(components/script/runtime/script_runtime.rs) in the consume_stream callback it registers with \
+InitConsumeStreamCallback, which the shim ignores; QuickJS has no WebAssembly."""
+unreachable_while = ["InitConsumeStreamCallback"]
+
+[[entry]]
+name = "StreamConsumerStreamError"
+arity = 2
+source = "gluebindings"
+reason = """WebAssembly streaming compilation. Servo only creates a StreamConsumer \
+(components/script/runtime/script_runtime.rs) in the consume_stream callback it registers with \
+InitConsumeStreamCallback, which the shim ignores; QuickJS has no WebAssembly."""
+unreachable_while = ["InitConsumeStreamCallback"]

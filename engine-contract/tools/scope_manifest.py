@@ -15,6 +15,13 @@ Usage:
       --usage servo-mozjs-api-usage.toml \
       --mozjs-root DIR --mozjs-sys-root DIR
   scope_manifest.py ... --check
+  scope_manifest.py --inventory mozjs-api-snapshot.toml --usage servo-mozjs-api-usage.toml \
+      --check-todo
+
+`--check` and `--check-todo` also fail when Servo uses a `todo` entry (a panicking stub) that
+`servo-mozjs-todo-allowlist.toml` does not list, or when that list has an entry Servo no longer
+uses or the shim implements now. `--check` applies this to a fresh scan of Servo, `--check-todo`
+to the checked-in usage file, without a Servo checkout.
 
 The scanner is intentionally conservative. A direct call must resolve through a `js::` or
 `mozjs::` import in Servo production code; indirect calls are followed through the Rust call
@@ -53,6 +60,9 @@ WRAPPER_ACCESSORS = {"len", "at"}
 
 REVIEWED_USAGE = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "servo-mozjs-api-usage-reviewed.toml"
+)
+TODO_ALLOWLIST = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "servo-mozjs-todo-allowlist.toml"
 )
 BINDGEN_SOURCES = {"jsapi": "jsapi", "glue": "gluebindings"}
 WRAPPER_MODULES = {"wrappers", "wrappers2"}
@@ -488,9 +498,95 @@ def classify(result):
     return classified
 
 
+def provenance(result, key):
+    return sorted(set(result["direct"].get(key, [])) | set(result["via"].get(key, ())))
+
+
+def load_todo_allowlist(path):
+    """Return the reviewed `todo` uses by inventory key; a missing file allows none."""
+    if not os.path.exists(path):
+        return {}
+    with open(path, "rb") as handle:
+        document = tomllib.load(handle)
+    allowlist = {}
+    for entry in document.get("entry", []):
+        missing = [field for field in ("name", "arity", "source", "reason") if field not in entry]
+        if missing:
+            raise SystemExit(f"{path}: entry {entry.get('name')!r} has no {', '.join(missing)}")
+        if not isinstance(entry["reason"], str) or not entry["reason"].strip():
+            raise SystemExit(f"{path}: entry {entry['name']!r} has an empty reason")
+        guards = entry.get("unreachable_while", [])
+        if not isinstance(guards, list) or not all(isinstance(guard, str) for guard in guards):
+            raise SystemExit(f"{path}: entry {entry['name']!r}: unreachable_while is not a list")
+        key = entry_key(entry)
+        if key in allowlist:
+            raise SystemExit(f"{path}: duplicate entry {describe(key)}")
+        allowlist[key] = entry
+    return allowlist
+
+
+def todo_problems(usage, by_name, allowlist):
+    """Return why `usage` (inventory key -> provenance) breaks the `todo` allowlist."""
+    statuses = statuses_by_key(by_name)
+    problems = []
+    for key in sorted(usage):
+        if statuses.get(key) == "todo" and key not in allowlist:
+            where = usage[key][0] if usage[key] else "no provenance"
+            problems.append(f"Servo uses {describe(key)}, which panics on QuickJS: {where}")
+    for key, entry in sorted(allowlist.items()):
+        if key not in statuses:
+            problems.append(f"allowlisted {describe(key)} is not in the mozjs API inventory")
+        elif key not in usage:
+            problems.append(f"allowlisted {describe(key)} is stale: Servo no longer uses it")
+        elif statuses[key] != "todo":
+            problems.append(f"allowlisted {describe(key)} is stale: it is {statuses[key]} now")
+        for guard in entry.get("unreachable_while", []):
+            guard_statuses = {candidate["status"] for candidate in by_name.get(guard, [])}
+            if not guard_statuses:
+                problems.append(
+                    f"allowlisted {describe(key)}: {guard} is not in the mozjs API inventory"
+                )
+            elif "implemented" in guard_statuses:
+                problems.append(
+                    f"allowlisted {describe(key)} is unreachable only while {guard} is not "
+                    f"implemented, but it is now; review whether Servo can reach it"
+                )
+    return problems
+
+
+def check_todo(usage, by_name, allowlist_path, problems=()):
+    problems = list(problems) + todo_problems(usage, by_name, load_todo_allowlist(allowlist_path))
+    if problems:
+        for problem in problems:
+            print(f"error: {problem}", file=sys.stderr)
+        print(
+            f"Implement the entry in the shim, or list it with the reason Servo cannot reach it "
+            f"in {allowlist_path}; remove stale entries.",
+            file=sys.stderr,
+        )
+        return 1
+    statuses = statuses_by_key(by_name)
+    used = sum(statuses.get(key) == "todo" for key in usage)
+    print(f"servo mozjs todo usage ok: Servo uses {used} todo entries, all allowlisted")
+    return 0
+
+
+def check_stored_todo_usage(usage_path, by_name, allowlist_path):
+    """Run the `todo` check on the checked-in usage file, which must agree with the snapshot."""
+    _scope, entries = load_usage(usage_path)
+    statuses = statuses_by_key(by_name)
+    problems = []
+    for key, entry in sorted(entries.items()):
+        if statuses.get(key, "absent") != entry.get("status"):
+            problems.append(
+                f"{usage_path}: {describe(key)} is {entry.get('status')}, but the snapshot says "
+                f"{statuses.get(key, 'absent')}; rerun 'run.sh scan-mozjs-surface'"
+            )
+    usage = {key: entry.get("provenance", []) for key, entry in entries.items()}
+    return check_todo(usage, by_name, allowlist_path, problems)
+
+
 def render_scope(result):
-    direct = result["direct"]
-    reached = result["via"]
     lines = [
         "# The mozjs surface Servo actually uses.\n",
         "#\n",
@@ -507,11 +603,6 @@ def render_scope(result):
     lines.append(f"entries = {len(result['used'])}\n")
     for key, (status, mode) in sorted(classify(result).items()):
         name, arity, source = key
-        evidence = []
-        if key in direct:
-            evidence.extend(direct[key])
-        if key in reached:
-            evidence.extend(sorted(reached[key]))
         lines.append("\n[[entry]]\n")
         lines.append(f"name = {quote(name)}\n")
         lines.append(f"arity = {arity}\n")
@@ -519,7 +610,7 @@ def render_scope(result):
         lines.append(f"status = {quote(status)}\n")
         lines.append(f"mode = {quote(mode)}\n")
         lines.append("provenance = [\n")
-        for item in sorted(set(evidence)):
+        for item in provenance(result, key):
             lines.append(f"  {quote(item)},\n")
         lines.append("]\n")
     return "".join(lines)
@@ -618,11 +709,20 @@ def main(argv=None):
     parser.add_argument("--servo-dir", default=".")
     parser.add_argument("--inventory", required=True)
     parser.add_argument("--usage", required=True)
-    parser.add_argument("--mozjs-root", required=True)
-    parser.add_argument("--mozjs-sys-root", required=True)
-    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--mozjs-root")
+    parser.add_argument("--mozjs-sys-root")
+    parser.add_argument("--todo-allowlist", default=TODO_ALLOWLIST)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true")
+    mode.add_argument("--check-todo", action="store_true")
     args = parser.parse_args(argv)
 
+    scope_path = os.path.abspath(args.usage)
+    if args.check_todo:
+        by_name = load_manifest(os.path.abspath(args.inventory))
+        return check_stored_todo_usage(scope_path, by_name, os.path.abspath(args.todo_allowlist))
+    if not args.mozjs_root or not args.mozjs_sys_root:
+        parser.error("scanning Servo needs --mozjs-root and --mozjs-sys-root")
     servo_dir = os.path.abspath(args.servo_dir)
     result = summarize(
         servo_dir,
@@ -631,11 +731,17 @@ def main(argv=None):
         os.path.abspath(args.mozjs_sys_root),
     )
     result["servo_commit"] = servo_revision(servo_dir)
-    scope_path = os.path.abspath(args.usage)
+    usage = {key: provenance(result, key) for key in result["used"]}
     if args.check:
-        return check_scope(scope_path, result)
+        stale = check_scope(scope_path, result)
+        todo = check_todo(usage, result["manifest"], os.path.abspath(args.todo_allowlist))
+        return stale or todo
     with open(scope_path, "w", encoding="utf-8") as handle:
         handle.write(render_scope(result))
+    for problem in todo_problems(
+        usage, result["manifest"], load_todo_allowlist(os.path.abspath(args.todo_allowlist))
+    ):
+        print(f"warning: {problem}", file=sys.stderr)
     _scope, rendered = load_usage(scope_path)
     direct = sum(entry["mode"] == "direct" for entry in rendered.values())
     indirect = sum(entry["mode"] == "indirect" for entry in rendered.values())
