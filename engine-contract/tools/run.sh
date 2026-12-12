@@ -119,8 +119,8 @@ materialize_servo_url() {
         # The scope scan reads only these paths. `ports` holds the OHOS-specific mozjs call
         # sites. `--no-checkout` avoids copying a local `file://` source's worktree, which may
         # contain build output (`target-sm` can run to hundreds of gigabytes). A network clone
-        # also skips blobs until sparse-checkout asks for them.
-        local -a clone_args=(--quiet --no-checkout)
+        # also skips blobs until sparse-checkout asks for them. The scan needs no history.
+        local -a clone_args=(--quiet --no-checkout --depth 1)
         if [[ "${url}" != file://* ]]; then
             clone_args+=(--filter=blob:none)
         fi
