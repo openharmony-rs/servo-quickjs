@@ -4,10 +4,10 @@ bindgen_sha256 = "39053877b056c173c89d1ffb0c70891bb14d46b2485ee7a8a6766eb7308962
 bindgen_definitions = 1225
 unique_names = 1224
 variadic = 11
-implemented = 644
-empty = 93
+implemented = 649
+empty = 88
 todo = 488
-eligible = 644
+eligible = 649
 
 [[api]]
 name = "AbortCollectingDelazifications"
@@ -4289,10 +4289,9 @@ reason = "qjs_todo!: calling this entry panics until servo-quickjs implements it
 name = "JS_FireOnNewGlobalObject"
 arity = 2
 source = "jsapi"
-status = "empty"
+status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleObject) -> ()"
 file = "engine/realm.rs"
-reason = "silent no-op: the shim has no observable engine semantics for this entry"
 
 [[api]]
 name = "JS_ForOfIteratorInit"
@@ -4602,10 +4601,9 @@ reason = "qjs_todo!: calling this entry panics until servo-quickjs implements it
 name = "JS_GetGCParameter"
 arity = 2
 source = "jsapi"
-status = "empty"
+status = "implemented"
 signature = "(*mut root::JSContext, root::JSGCParamKey) -> u32"
 file = "engine/misc.rs"
-reason = "silent no-op: the shim has no observable engine semantics for this entry"
 
 [[api]]
 name = "JS_GetGlobalFromScript"
@@ -5244,10 +5242,9 @@ file = "engine/string.rs"
 name = "JS_Init"
 arity = 0
 source = "jsapi"
-status = "empty"
+status = "implemented"
 signature = "() -> bool"
 file = "engine/runtime.rs"
-reason = "silent no-op: the shim has no observable engine semantics for this entry"
 
 [[api]]
 name = "JS_InitClass"
@@ -6277,10 +6274,9 @@ file = "engine/promise.rs"
 name = "JS_ResetGCParameter"
 arity = 2
 source = "jsapi"
-status = "empty"
+status = "implemented"
 signature = "(*mut root::JSContext, root::JSGCParamKey) -> ()"
 file = "engine/misc.rs"
-reason = "silent no-op: the shim has no observable engine semantics for this entry"
 
 [[api]]
 name = "JS_ResetInterruptCallback"
@@ -6428,10 +6424,9 @@ reason = "silent no-op: the shim has no observable engine semantics for this ent
 name = "JS_SetGCParameter"
 arity = 3
 source = "jsapi"
-status = "empty"
+status = "implemented"
 signature = "(*mut root::JSContext, root::JSGCParamKey, u32) -> ()"
 file = "engine/runtime.rs"
-reason = "silent no-op: the shim has no observable engine semantics for this entry"
 
 [[api]]
 name = "JS_SetGCParametersBasedOnAvailableMemory"
