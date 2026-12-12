@@ -2,9 +2,10 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-//! Arbitrary JavaScript in a realm shaped like Servo's: a DOM-style proxy (`dom`), host objects
-//! holding values in reserved slots (`host(v)`), structured clone (`clone(v, transfer)`), other
-//! realms (`newGlobal()`), promise jobs, and `gc()` with the tracing verifier on.
+//! Arbitrary JavaScript in a realm shaped like Servo's: DOM-style proxies (`document`, and `dom()`
+//! with a `set` trap), host objects holding values in reserved slots (`host(v)`), structured clone
+//! (`clone(v, transfer)`), other realms (`newGlobal()`), promise jobs, and `gc()` with the tracing
+//! verifier on. The traps and natives read the strings they get, as Servo's bindings convert them.
 
 #![no_main]
 
@@ -31,18 +32,20 @@ use mozjs::jsapi::{
     JSTracer, JS_DefineFunction, JS_DefinePropertyById, JS_DeletePropertyById,
     JS_GetOwnPropertyDescriptorById, JS_HasOwnPropertyById, JS_NewObjectWithGivenProto,
     MutableHandle, MutableHandleIdVector, MutableHandleValue as RawMutableHandleValue,
-    ObjectOpResult, OnNewGlobalHookOption, PropertyDescriptor, PropertyKey, Value,
-    JSCLASS_IS_PROXY, JSCLASS_RESERVED_SLOTS_MASK, JSCLASS_RESERVED_SLOTS_SHIFT, JSITER_HIDDEN,
-    JSITER_OWNONLY, JSITER_SYMBOLS, JSPROP_ENUMERATE,
+    ObjectOpResult, OnNewGlobalHookOption, PropertyDescriptor, PropertyKey,
+    SetPropertyIgnoringNamedGetter, Value, JSCLASS_IS_PROXY, JSCLASS_RESERVED_SLOTS_MASK,
+    JSCLASS_RESERVED_SLOTS_SHIFT, JSITER_HIDDEN, JSITER_OWNONLY, JSITER_SYMBOLS, JSPROP_ENUMERATE,
 };
-use mozjs::jsval::{Int32Value, ObjectValue, PrivateValue, UndefinedValue};
+use mozjs::jsval::{Int32Value, JSVal, ObjectValue, PrivateValue, UndefinedValue};
 use mozjs::qjs;
 use mozjs::rooted;
 use mozjs::rust::wrappers2::{
     AppendToIdVector, GetPropertyKeys, GetRealmObjectPrototype, JS_AtomizeAndPinString,
     JS_DefineProperty, JS_NewGlobalObject, JS_GC, RUST_INTERNED_STRING_TO_JSID,
 };
-use mozjs::rust::{evaluate_script, CompileOptionsWrapper, RealmOptions, SIMPLE_GLOBAL_CLASS};
+use mozjs::rust::{
+    evaluate_script, CompileOptionsWrapper, RealmOptions, ToString, SIMPLE_GLOBAL_CLASS,
+};
 
 // The DOM-style proxy of the shim tests: named properties in a Rust map, others in an expando.
 
@@ -62,6 +65,28 @@ unsafe fn id_name(cx: *mut RawJSContext, id: HandleId) -> Option<String> {
         &context(cx),
         NonNull::new((*id).to_string()).unwrap(),
     ))
+}
+
+/// The characters of a string value, read as Servo reads them (`jsstr_to_string`).
+unsafe fn read_string(cx: *mut RawJSContext, v: JSVal) -> Option<String> {
+    v.is_string()
+        .then(|| jsstr_to_string(&context(cx), NonNull::new(v.to_string()).unwrap()))
+}
+
+/// Servo's conversion to `DOMString`: `ToString`, then the characters.
+unsafe fn to_dom_string(cx: *mut RawJSContext, v: JSVal) -> Option<String> {
+    let mut context = context(cx);
+    rooted!(&in(&mut context) let v = v);
+    let s = NonNull::new(ToString(&mut context, v.handle()))?;
+    Some(jsstr_to_string(&context, s))
+}
+
+/// Reads the strings among `this` and the arguments of a native.
+unsafe fn read_args(cx: *mut RawJSContext, args: &CallArgs) {
+    read_string(cx, *args.thisv().ptr);
+    for i in 0..args.argc_ {
+        read_string(cx, *args.get(i).ptr);
+    }
 }
 
 unsafe fn named(proxy: *mut JSObject) -> &'static Named {
@@ -146,10 +171,17 @@ unsafe extern "C" fn define_property(
         return true;
     }
     if let Some(name) = name.filter(|name| name.starts_with('n')) {
+        // A named setter taking a `DOMString`, as `element.dataset`'s.
         let v = (*desc).value_;
-        named(*proxy)
-            .borrow_mut()
-            .insert(name, if v.is_int32() { v.to_int32() } else { 0 });
+        let value = if v.is_int32() {
+            v.to_int32()
+        } else {
+            let Some(s) = to_dom_string(cx, v) else {
+                return false;
+            };
+            s.len() as i32
+        };
+        named(*proxy).borrow_mut().insert(name, value);
         (*result).code_ = 0;
         return true;
     }
@@ -225,6 +257,7 @@ unsafe extern "C" fn get(
     id: HandleId,
     vp: RawMutableHandleValue,
 ) -> bool {
+    read_string(cx, *receiver.ptr);
     let exp = expando(*proxy);
     if !exp.is_null() {
         let mut found = false;
@@ -255,6 +288,34 @@ unsafe extern "C" fn get(
         return true;
     }
     mozjs::jsapi::JS_ForwardGetPropertyTo(cx, proto.handle().into(), id, receiver, vp)
+}
+
+/// `js::BaseProxyHandler::set`, as Servo's cross-origin proxies (`maybe_cross_origin_set`) do it.
+unsafe extern "C" fn set(
+    cx: *mut RawJSContext,
+    proxy: RawHandleObject,
+    id: HandleId,
+    v: RawHandleValue,
+    receiver: RawHandleValue,
+    result: *mut ObjectOpResult,
+) -> bool {
+    read_string(cx, *v.ptr);
+    read_string(cx, *receiver.ptr);
+    rooted!(in(cx) let mut desc = PropertyDescriptor::default());
+    let mut is_none = true;
+    if !get_own_property_descriptor(cx, proxy, id, desc.handle_mut().into(), &mut is_none) {
+        return false;
+    }
+    let own_desc: Handle<PropertyDescriptor> = desc.handle().into();
+    SetPropertyIgnoringNamedGetter(
+        cx,
+        proxy,
+        id,
+        v,
+        receiver,
+        if is_none { ptr::null() } else { &own_desc },
+        result,
+    )
 }
 
 unsafe extern "C" fn prevent_extensions(
@@ -289,7 +350,7 @@ struct Handler(*const c_void);
 unsafe impl Send for Handler {}
 unsafe impl Sync for Handler {}
 
-static HANDLER: LazyLock<Handler> = LazyLock::new(|| {
+fn new_handler(with_set: bool) -> Handler {
     let traps = ProxyTraps {
         getOwnPropertyDescriptor: Some(get_own_property_descriptor),
         defineProperty: Some(define_property),
@@ -298,12 +359,17 @@ static HANDLER: LazyLock<Handler> = LazyLock::new(|| {
         preventExtensions: Some(prevent_extensions),
         isExtensible: Some(is_extensible),
         get: Some(get),
+        set: if with_set { Some(set) } else { None },
         trace: Some(trace),
         finalize: Some(finalize),
         ..Default::default()
     };
     Handler(unsafe { CreateProxyHandler(&traps, &EXTRA as *const u8 as *const c_void) })
-});
+}
+
+/// Like Servo's DOM proxies, without a `set` trap: assignments go to `defineProperty`.
+static HANDLER: LazyLock<Handler> = LazyLock::new(|| new_handler(false));
+static SET_HANDLER: LazyLock<Handler> = LazyLock::new(|| new_handler(true));
 
 static PROXY_CLASS: JSClass = JSClass {
     name: c"DomProxy".as_ptr(),
@@ -314,12 +380,12 @@ static PROXY_CLASS: JSClass = JSClass {
     oOps: ptr::null(),
 };
 
-unsafe fn new_dom_proxy(cx: &mut JSContext) -> *mut JSObject {
+unsafe fn new_dom_proxy(cx: &mut JSContext, handler: &Handler) -> *mut JSObject {
     let proto = GetRealmObjectPrototype(cx);
     let undefined = UndefinedValue();
     let proxy = NewProxyObject(
         cx.raw_cx(),
-        HANDLER.0,
+        handler.0,
         Handle::from_marked_location(&undefined),
         proto,
         &PROXY_CLASS,
@@ -340,6 +406,7 @@ unsafe fn new_dom_proxy(cx: &mut JSContext) -> *mut JSObject {
 
 unsafe extern "C" fn gc(cx: *mut RawJSContext, argc: u32, vp: *mut Value) -> bool {
     let args = CallArgs::from_vp(vp, argc);
+    read_args(cx, &args);
     JS_GC(&mut context(cx), GCReason::API);
     args.rval().set(UndefinedValue());
     true
@@ -347,6 +414,7 @@ unsafe extern "C" fn gc(cx: *mut RawJSContext, argc: u32, vp: *mut Value) -> boo
 
 unsafe extern "C" fn host(cx: *mut RawJSContext, argc: u32, vp: *mut Value) -> bool {
     let args = CallArgs::from_vp(vp, argc);
+    read_args(cx, &args);
     let obj = common::new_host(
         cx,
         if argc > 0 {
@@ -361,6 +429,7 @@ unsafe extern "C" fn host(cx: *mut RawJSContext, argc: u32, vp: *mut Value) -> b
 
 unsafe extern "C" fn clone(cx: *mut RawJSContext, argc: u32, vp: *mut Value) -> bool {
     let args = CallArgs::from_vp(vp, argc);
+    read_args(cx, &args);
     let v = if argc > 0 {
         *args.get(0).ptr
     } else {
@@ -395,13 +464,15 @@ unsafe extern "C" fn clone(cx: *mut RawJSContext, argc: u32, vp: *mut Value) -> 
 
 unsafe extern "C" fn dom(cx: *mut RawJSContext, argc: u32, vp: *mut Value) -> bool {
     let args = CallArgs::from_vp(vp, argc);
-    let proxy = new_dom_proxy(&mut context(cx));
+    read_args(cx, &args);
+    let proxy = new_dom_proxy(&mut context(cx), &SET_HANDLER);
     args.rval().set(common::object_value(proxy));
     !proxy.is_null()
 }
 
 unsafe extern "C" fn new_global(cx: *mut RawJSContext, argc: u32, vp: *mut Value) -> bool {
     let args = CallArgs::from_vp(vp, argc);
+    read_args(cx, &args);
     let mut context = context(cx);
     let global = JS_NewGlobalObject(
         &mut context,
@@ -441,7 +512,7 @@ fuzz_target!(|data: &[u8]| {
     let source = String::from_utf8_lossy(data);
     common::with_realm(|cx, global| unsafe {
         define_natives(cx.raw_cx(), global.get());
-        let proxy = new_dom_proxy(cx);
+        let proxy = new_dom_proxy(cx, &HANDLER);
         rooted!(&in(cx) let proxy = common::object_value(proxy));
         JS_DefineProperty(
             cx,

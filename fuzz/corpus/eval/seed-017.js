@@ -1,0 +1,1 @@
+var big = "a".repeat(8193); document.n3 = big + "b"; Object.defineProperty(document, "n4", {value: big + "c", configurable: true}); var d = dom(); d.x = big + "d"; Reflect.set(d, "n1", 1, big + "e"); Reflect.get(document, "n1", big + "f"); host.call(big + "g", big + "h"); document.n3 + document.n4;
