@@ -104,6 +104,18 @@ jobs:
       - name: QuickJS contract against the SpiderMonkey golden records
         run: engine-contract/tools/run.sh run-quickjs-against-golden
 
+  # Only the checked-in files and Python: no Servo checkout and no engine build. The live Servo
+  # scan runs on a schedule in servo-usage.yml, so a Servo change cannot fail unrelated PRs.
+  contract-api:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: mozjs API snapshot matches the bindgen and the shim
+        run: engine-contract/tools/run.sh check-mozjs-api-snapshot
+      - name: Servo uses no todo mozjs entry outside the allowlist
+        if: ${{ !cancelled() }}
+        run: engine-contract/tools/run.sh check-servo-mozjs-todo-usage
+
   asan:
     runs-on: ubuntu-24.04
     steps:

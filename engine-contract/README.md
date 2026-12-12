@@ -217,6 +217,17 @@ same check on a fresh scan. Both fail on an unlisted `todo` entry Servo uses, an
 that Servo no longer uses, that is no longer `todo`, or whose `unreachable_while` entry is
 implemented now, so the list cannot outlive its reasons.
 
+CI runs `check-mozjs-api-snapshot` and `check-servo-mozjs-todo-usage` for every pull request and
+push to `main` (the `contract-api` job). `.github/workflows/servo-usage.yml` runs
+`check-servo-mozjs-api-usage` against servo-ohos `ohos-main` daily and on demand. It is not a pull
+request check because that branch moves on its own. When it fails, implement the entry or rescan
+and update the usage file, the cases and the allowlist:
+
+```bash
+SERVO_DIR=https://github.com/openharmony-rs/servo-ohos.git SERVO_REF=ohos-main \
+  engine-contract/tools/run.sh scan-mozjs-surface
+```
+
 ## Upgrading mozjs
 
 A developer upgrading the `mozjs` version needs four steps. The first one is a single command that
