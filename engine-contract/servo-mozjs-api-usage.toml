@@ -7,6 +7,7 @@
 [scope]
 owner = "servo"
 description = "mozjs entries Servo calls directly or reaches through wrappers"
+servo_commit = "52a57c7ffb3a075a5faf9f1a9f13d046e26dc25b"
 entries = 428
 
 [[entry]]

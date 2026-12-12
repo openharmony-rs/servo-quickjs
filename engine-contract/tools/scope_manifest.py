@@ -501,8 +501,10 @@ def render_scope(result):
         "[scope]\n",
         'owner = "servo"\n',
         "description = \"mozjs entries Servo calls directly or reaches through wrappers\"\n",
-        f"entries = {len(result['used'])}\n",
     ]
+    if "servo_commit" in result:
+        lines.append(f"servo_commit = {quote(result['servo_commit'])}\n")
+    lines.append(f"entries = {len(result['used'])}\n")
     for key, (status, mode) in sorted(classify(result).items()):
         name, arity, source = key
         evidence = []
@@ -523,8 +525,25 @@ def render_scope(result):
     return "".join(lines)
 
 
-def load_scope_entries(path):
-    """Return the usage file's entries by inventory key."""
+def servo_revision(servo_dir):
+    """Return the scanned Servo commit, with `-dirty` when the scanned trees differ from it."""
+    def git(*arguments):
+        try:
+            completed = subprocess.run(
+                ["git", "-C", servo_dir, *arguments], text=True, capture_output=True
+            )
+        except OSError:
+            return None
+        return completed.stdout.strip() if completed.returncode == 0 else None
+
+    head = git("rev-parse", "HEAD")
+    if not head:
+        return "unknown"
+    return head + ("-dirty" if git("status", "--porcelain", "--", "components", "ports") else "")
+
+
+def load_usage(path):
+    """Return the usage file's `[scope]` table and its entries by inventory key."""
     with open(path, "rb") as handle:
         document = tomllib.load(handle)
     entries = {}
@@ -538,12 +557,13 @@ def load_scope_entries(path):
         if key in entries:
             raise SystemExit(f"{path}: duplicate entry {describe(key)}")
         entries[key] = entry
-    declared = document.get("scope", {}).get("entries")
+    scope = document.get("scope", {})
+    declared = scope.get("entries")
     if declared is not None and declared != len(entries):
         raise SystemExit(
             f"{path}: scope.entries says {declared}, but there are {len(entries)} entries"
         )
-    return entries
+    return scope, entries
 
 
 def check_scope(path, result):
@@ -553,15 +573,17 @@ def check_scope(path, result):
             file=sys.stderr,
         )
         return 1
-    recorded = {
-        key: (entry.get("status"), entry.get("mode"))
-        for key, entry in load_scope_entries(path).items()
-    }
+    scope, entries = load_usage(path)
+    recorded = {key: (entry.get("status"), entry.get("mode")) for key, entry in entries.items()}
     generated = classify(result)
     removed = sorted(set(recorded) - set(generated))
     added = sorted(set(generated) - set(recorded))
     changed = sorted(
         key for key in set(recorded) & set(generated) if recorded[key] != generated[key]
+    )
+    print(
+        f"usage file scanned from Servo {scope.get('servo_commit', 'unknown')}; "
+        f"this scan is Servo {result.get('servo_commit', 'unknown')}"
     )
     if removed or added or changed:
         print(f"error: {path} is stale for Servo's current mozjs usage", file=sys.stderr)
@@ -608,12 +630,13 @@ def main(argv=None):
         os.path.abspath(args.mozjs_root),
         os.path.abspath(args.mozjs_sys_root),
     )
+    result["servo_commit"] = servo_revision(servo_dir)
     scope_path = os.path.abspath(args.usage)
     if args.check:
         return check_scope(scope_path, result)
     with open(scope_path, "w", encoding="utf-8") as handle:
         handle.write(render_scope(result))
-    rendered = load_scope_entries(scope_path)
+    _scope, rendered = load_usage(scope_path)
     direct = sum(entry["mode"] == "direct" for entry in rendered.values())
     indirect = sum(entry["mode"] == "indirect" for entry in rendered.values())
     print(

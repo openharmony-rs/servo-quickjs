@@ -106,6 +106,40 @@ class ReviewedUsageTest(unittest.TestCase):
         self.assertIn("reviewed: wrap.rs:1", rendered)
         self.assertIn('arity = 1\nsource = "jsapi"', rendered)
 
+    def test_records_the_scanned_servo_commit(self):
+        import subprocess
+        import tempfile
+
+        rendered = scope_manifest.render_scope(
+            {
+                "manifest": {},
+                "direct": {},
+                "via": {},
+                "used": set(),
+                "reviewed": {},
+                "servo_commit": "0123abc",
+            }
+        )
+        self.assertIn('servo_commit = "0123abc"', rendered)
+
+        with tempfile.TemporaryDirectory() as servo:
+            self.assertEqual(scope_manifest.servo_revision(servo), "unknown")
+            os.makedirs(os.path.join(servo, "components"))
+            source = os.path.join(servo, "components", "lib.rs")
+            with open(source, "w", encoding="utf-8") as handle:
+                handle.write("fn f() {}\n")
+            git = ["git", "-C", servo, "-c", "user.name=t", "-c", "user.email=t@example.com"]
+            subprocess.run(git + ["init", "-q"], check=True)
+            subprocess.run(git + ["add", "."], check=True)
+            subprocess.run(git + ["commit", "-q", "-m", "servo"], check=True)
+            head = subprocess.run(
+                git + ["rev-parse", "HEAD"], check=True, capture_output=True, text=True
+            ).stdout.strip()
+            self.assertEqual(scope_manifest.servo_revision(servo), head)
+            with open(source, "a", encoding="utf-8") as handle:
+                handle.write("fn g() {}\n")
+            self.assertEqual(scope_manifest.servo_revision(servo), head + "-dirty")
+
     def test_regeneration_hint_uses_the_public_scan_command(self):
         rendered = scope_manifest.render_scope(
             {"manifest": {}, "direct": {}, "via": {}, "used": set(), "reviewed": {}}

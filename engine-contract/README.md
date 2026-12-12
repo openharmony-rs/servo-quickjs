@@ -134,7 +134,8 @@ to); a use that does not say fails the scan, and a reviewed entry for such a nam
 
 It is the usage standard: a mozjs upgrade that adds entries does not fail coverage unless Servo
 starts using them. If Servo gains a new call site, `check-servo-mozjs-api-usage` fails until the
-usage file and any newly required case are updated.
+usage file and any newly required case are updated. `servo_commit` in its `[scope]` table records
+the Servo commit it was scanned from (`-dirty` if `components` or `ports` had local changes).
 
 `check-contract-case-coverage` first checks the version places: the exact `mozjs` pin in Servo's
 `Cargo.toml`, the version in `mozjs/Cargo.toml`, the `rev` in Servo's
