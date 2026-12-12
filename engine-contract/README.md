@@ -126,6 +126,12 @@ receiver types, so a method name defined on more than one shim type is only foll
 `OpenOptions::append(true)` from claiming `AppendToRootedObjectVector`, while `IdVector::deref`
 still reaches `SliceRootedIdVector`.
 
+Usage entries are keyed like the snapshot, by name, arity and bindgen source, because one name can
+be two entries: `NewProxyObject` is a `todo` stub in `jsapi` and implemented in `glue`. A use
+selects one through its path (`js::jsapi`, `js::glue`, or the module a `wrappers2` item forwards
+to); a use that does not say fails the scan, and a reviewed entry for such a name needs a
+`source`. Cases still name entries without arity, so a case covers every used entry of its name.
+
 It is the usage standard: a mozjs upgrade that adds entries does not fail coverage unless Servo
 starts using them. If Servo gains a new call site, `check-servo-mozjs-api-usage` fails until the
 usage file and any newly required case are updated.

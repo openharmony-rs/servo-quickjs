@@ -11,6 +11,8 @@ entries = 428
 
 [[entry]]
 name = "AddAssociatedMemory"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -21,6 +23,8 @@ provenance = [
 
 [[entry]]
 name = "AddPromiseReactions"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -30,6 +34,8 @@ provenance = [
 
 [[entry]]
 name = "AddRawValueRoot"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -38,6 +44,8 @@ provenance = [
 
 [[entry]]
 name = "AppendToEnvironmentChain"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -46,6 +54,8 @@ provenance = [
 
 [[entry]]
 name = "AppendToIdVector"
+arity = 2
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -64,6 +74,8 @@ provenance = [
 
 [[entry]]
 name = "ArrayBufferClone"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -73,6 +85,8 @@ provenance = [
 
 [[entry]]
 name = "ArrayBufferCopyData"
+arity = 6
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -81,6 +95,8 @@ provenance = [
 
 [[entry]]
 name = "AssertSameCompartment"
+arity = 2
+source = "jsapi"
 status = "empty"
 mode = "indirect"
 provenance = [
@@ -89,6 +105,8 @@ provenance = [
 
 [[entry]]
 name = "AtomToLinearString"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -97,6 +115,8 @@ provenance = [
 
 [[entry]]
 name = "BuildStackString"
+arity = 6
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -105,6 +125,8 @@ provenance = [
 
 [[entry]]
 name = "Call"
+arity = 5
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -116,6 +138,8 @@ provenance = [
 
 [[entry]]
 name = "CallBigIntTracer"
+arity = 3
+source = "gluebindings"
 status = "empty"
 mode = "indirect"
 provenance = [
@@ -124,6 +148,8 @@ provenance = [
 
 [[entry]]
 name = "CallFunctionTracer"
+arity = 3
+source = "gluebindings"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -132,6 +158,8 @@ provenance = [
 
 [[entry]]
 name = "CallIdTracer"
+arity = 3
+source = "gluebindings"
 status = "empty"
 mode = "indirect"
 provenance = [
@@ -140,6 +168,8 @@ provenance = [
 
 [[entry]]
 name = "CallJitGetterOp"
+arity = 6
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -148,6 +178,8 @@ provenance = [
 
 [[entry]]
 name = "CallJitMethodOp"
+arity = 6
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -156,6 +188,8 @@ provenance = [
 
 [[entry]]
 name = "CallJitSetterOp"
+arity = 6
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -164,6 +198,8 @@ provenance = [
 
 [[entry]]
 name = "CallObjectRootTracer"
+arity = 3
+source = "gluebindings"
 status = "empty"
 mode = "indirect"
 provenance = [
@@ -172,6 +208,8 @@ provenance = [
 
 [[entry]]
 name = "CallObjectTracer"
+arity = 3
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -181,6 +219,8 @@ provenance = [
 
 [[entry]]
 name = "CallOriginalPromiseReject"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -189,6 +229,8 @@ provenance = [
 
 [[entry]]
 name = "CallOriginalPromiseResolve"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -197,6 +239,8 @@ provenance = [
 
 [[entry]]
 name = "CallPropertyDescriptorTracer"
+arity = 2
+source = "gluebindings"
 status = "empty"
 mode = "indirect"
 provenance = [
@@ -205,6 +249,8 @@ provenance = [
 
 [[entry]]
 name = "CallScriptTracer"
+arity = 3
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -214,6 +260,8 @@ provenance = [
 
 [[entry]]
 name = "CallStringTracer"
+arity = 3
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -223,6 +271,8 @@ provenance = [
 
 [[entry]]
 name = "CallSymbolTracer"
+arity = 3
+source = "gluebindings"
 status = "empty"
 mode = "indirect"
 provenance = [
@@ -231,6 +281,8 @@ provenance = [
 
 [[entry]]
 name = "CallValueRootTracer"
+arity = 3
+source = "gluebindings"
 status = "empty"
 mode = "indirect"
 provenance = [
@@ -239,6 +291,8 @@ provenance = [
 
 [[entry]]
 name = "CallValueTracer"
+arity = 3
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -248,6 +302,8 @@ provenance = [
 
 [[entry]]
 name = "CaptureCurrentStack"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -256,6 +312,8 @@ provenance = [
 
 [[entry]]
 name = "CheckRegExpSyntax"
+arity = 5
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -264,6 +322,8 @@ provenance = [
 
 [[entry]]
 name = "CheckedUnwrapStatic"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -272,6 +332,8 @@ provenance = [
 
 [[entry]]
 name = "ClearKeptObjects"
+arity = 1
+source = "jsapi"
 status = "empty"
 mode = "direct"
 provenance = [
@@ -280,6 +342,8 @@ provenance = [
 
 [[entry]]
 name = "CollectServoSizes"
+arity = 3
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -288,6 +352,8 @@ provenance = [
 
 [[entry]]
 name = "Compile1"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -297,6 +363,8 @@ provenance = [
 
 [[entry]]
 name = "CompileFunction"
+arity = 7
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -305,6 +373,8 @@ provenance = [
 
 [[entry]]
 name = "CompileGlobalScriptToStencil_C"
+arity = 4
+source = "gluebindings"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -313,6 +383,8 @@ provenance = [
 
 [[entry]]
 name = "CompileJsonModule1"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -321,6 +393,8 @@ provenance = [
 
 [[entry]]
 name = "CompileModule1"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -329,6 +403,8 @@ provenance = [
 
 [[entry]]
 name = "Construct"
+arity = 5
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -337,6 +413,8 @@ provenance = [
 
 [[entry]]
 name = "Construct1"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -347,6 +425,8 @@ provenance = [
 
 [[entry]]
 name = "ContextOptionsRef"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -355,6 +435,8 @@ provenance = [
 
 [[entry]]
 name = "ConvertFrontendErrorsToRuntimeErrors"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -363,6 +445,8 @@ provenance = [
 
 [[entry]]
 name = "CopyJSStructuredCloneData"
+arity = 2
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -371,6 +455,8 @@ provenance = [
 
 [[entry]]
 name = "CreateDefaultExportSyntheticModule"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -380,6 +466,8 @@ provenance = [
 
 [[entry]]
 name = "CreateForwardingProxyHandler"
+arity = 2
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -388,6 +476,8 @@ provenance = [
 
 [[entry]]
 name = "CreateJobQueue"
+arity = 1
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -396,6 +486,8 @@ provenance = [
 
 [[entry]]
 name = "CreateProxyHandler"
+arity = 2
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -404,6 +496,8 @@ provenance = [
 
 [[entry]]
 name = "CreateRootedIdVector"
+arity = 1
+source = "gluebindings"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -412,6 +506,8 @@ provenance = [
 
 [[entry]]
 name = "CreateRootedObjectVector"
+arity = 1
+source = "gluebindings"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -420,6 +516,8 @@ provenance = [
 
 [[entry]]
 name = "CreateRustJSPrincipals"
+arity = 2
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -428,6 +526,8 @@ provenance = [
 
 [[entry]]
 name = "CreateWrapperProxyHandler"
+arity = 1
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -436,6 +536,8 @@ provenance = [
 
 [[entry]]
 name = "CurrentGlobal"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -444,6 +546,8 @@ provenance = [
 
 [[entry]]
 name = "CurrentGlobalOrNull"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -452,6 +556,8 @@ provenance = [
 
 [[entry]]
 name = "DateGetMsecSinceEpoch"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -461,6 +567,8 @@ provenance = [
 
 [[entry]]
 name = "DefineFunctionWithReserved"
+arity = 6
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -469,6 +577,8 @@ provenance = [
 
 [[entry]]
 name = "DeleteCompileOptions"
+arity = 1
+source = "gluebindings"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -477,6 +587,8 @@ provenance = [
 
 [[entry]]
 name = "DeleteEnvironmentChain"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -485,6 +597,8 @@ provenance = [
 
 [[entry]]
 name = "DeleteJSAutoStructuredCloneBuffer"
+arity = 1
+source = "gluebindings"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -493,6 +607,8 @@ provenance = [
 
 [[entry]]
 name = "DeleteJobQueue"
+arity = 1
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -501,6 +617,8 @@ provenance = [
 
 [[entry]]
 name = "DeleteOwningCompileOptions"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -509,6 +627,8 @@ provenance = [
 
 [[entry]]
 name = "DeleteRealmOptions"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -517,6 +637,8 @@ provenance = [
 
 [[entry]]
 name = "DeleteRootedObjectVector"
+arity = 1
+source = "gluebindings"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -525,6 +647,8 @@ provenance = [
 
 [[entry]]
 name = "DeleteWrapperProxyHandler"
+arity = 1
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -533,6 +657,8 @@ provenance = [
 
 [[entry]]
 name = "DequeueNextRegularMicroTask"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -541,6 +667,8 @@ provenance = [
 
 [[entry]]
 name = "DescribeScriptedCaller"
+arity = 5
+source = "gluebindings"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -549,6 +677,8 @@ provenance = [
 
 [[entry]]
 name = "DestroyFrontendContext"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -557,6 +687,8 @@ provenance = [
 
 [[entry]]
 name = "DestroyRootedIdVector"
+arity = 1
+source = "gluebindings"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -565,6 +697,8 @@ provenance = [
 
 [[entry]]
 name = "DestroyRustJSPrincipals"
+arity = 1
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -574,6 +708,8 @@ provenance = [
 
 [[entry]]
 name = "DetachArrayBuffer"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -583,6 +719,8 @@ provenance = [
 
 [[entry]]
 name = "DisableJitBackend"
+arity = 0
+source = "jsapi"
 status = "empty"
 mode = "direct"
 provenance = [
@@ -591,6 +729,8 @@ provenance = [
 
 [[entry]]
 name = "DispatchableRun"
+arity = 3
+source = "gluebindings"
 status = "todo"
 mode = "direct"
 provenance = [
@@ -599,6 +739,8 @@ provenance = [
 
 [[entry]]
 name = "DumpJSStack"
+arity = 4
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -607,6 +749,8 @@ provenance = [
 
 [[entry]]
 name = "EnqueueMicroTask"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -615,6 +759,8 @@ provenance = [
 
 [[entry]]
 name = "EnterRealm"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -624,6 +770,8 @@ provenance = [
 
 [[entry]]
 name = "ExecuteRegExpNoStatics"
+arity = 7
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -632,6 +780,8 @@ provenance = [
 
 [[entry]]
 name = "FinishLoadingDynamicImportedModule"
+arity = 5
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -640,6 +790,8 @@ provenance = [
 
 [[entry]]
 name = "FinishLoadingImportedModule"
+arity = 6
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -648,6 +800,8 @@ provenance = [
 
 [[entry]]
 name = "FinishLoadingImportedModuleFailed"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -659,6 +813,8 @@ provenance = [
 
 [[entry]]
 name = "FinishLoadingImportedModuleFailedWithPendingException"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -670,6 +826,8 @@ provenance = [
 
 [[entry]]
 name = "GCTraceKindToAscii"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -681,6 +839,8 @@ provenance = [
 
 [[entry]]
 name = "GetArrayBufferByteLength"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -691,6 +851,8 @@ provenance = [
 
 [[entry]]
 name = "GetArrayBufferLengthAndData"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -699,6 +861,8 @@ provenance = [
 
 [[entry]]
 name = "GetArrayBufferViewLengthAndData"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -707,6 +871,8 @@ provenance = [
 
 [[entry]]
 name = "GetArrayLength"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -722,6 +888,8 @@ provenance = [
 
 [[entry]]
 name = "GetBuiltinClass"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -731,6 +899,8 @@ provenance = [
 
 [[entry]]
 name = "GetCurrentRealmOrNull"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -740,6 +910,8 @@ provenance = [
 
 [[entry]]
 name = "GetExecutionGlobalFromJSMicroTask"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -748,6 +920,8 @@ provenance = [
 
 [[entry]]
 name = "GetFloat32ArrayLengthAndData"
+arity = 4
+source = "gluebindings"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -756,6 +930,8 @@ provenance = [
 
 [[entry]]
 name = "GetFloat64ArrayLengthAndData"
+arity = 4
+source = "gluebindings"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -764,6 +940,8 @@ provenance = [
 
 [[entry]]
 name = "GetFunctionNativeReserved"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -775,6 +953,8 @@ provenance = [
 
 [[entry]]
 name = "GetFunctionRealm"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -783,6 +963,8 @@ provenance = [
 
 [[entry]]
 name = "GetIdVectorAddress"
+arity = 1
+source = "gluebindings"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -791,6 +973,8 @@ provenance = [
 
 [[entry]]
 name = "GetInt32ArrayLengthAndData"
+arity = 4
+source = "gluebindings"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -799,6 +983,8 @@ provenance = [
 
 [[entry]]
 name = "GetJobQueue"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -807,6 +993,8 @@ provenance = [
 
 [[entry]]
 name = "GetLengthOfJSStructuredCloneData"
+arity = 1
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -815,6 +1003,8 @@ provenance = [
 
 [[entry]]
 name = "GetLinearStringCharAt"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -823,6 +1013,8 @@ provenance = [
 
 [[entry]]
 name = "GetLinearStringLength"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -831,6 +1023,8 @@ provenance = [
 
 [[entry]]
 name = "GetModuleLoadHook"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -839,6 +1033,8 @@ provenance = [
 
 [[entry]]
 name = "GetModuleNamespace"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -847,6 +1043,8 @@ provenance = [
 
 [[entry]]
 name = "GetModuleRequestSpecifier"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -855,6 +1053,8 @@ provenance = [
 
 [[entry]]
 name = "GetModuleRequestType"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -863,6 +1063,8 @@ provenance = [
 
 [[entry]]
 name = "GetModuleScript"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -871,6 +1073,8 @@ provenance = [
 
 [[entry]]
 name = "GetNonCCWObjectGlobal"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -882,6 +1086,8 @@ provenance = [
 
 [[entry]]
 name = "GetObjectProto"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -890,6 +1096,8 @@ provenance = [
 
 [[entry]]
 name = "GetObjectRealmOrNull"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -900,6 +1108,8 @@ provenance = [
 
 [[entry]]
 name = "GetObjectVectorAddress"
+arity = 1
+source = "gluebindings"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -908,6 +1118,8 @@ provenance = [
 
 [[entry]]
 name = "GetPromiseIsHandled"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -916,6 +1128,8 @@ provenance = [
 
 [[entry]]
 name = "GetPromiseState"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -926,6 +1140,8 @@ provenance = [
 
 [[entry]]
 name = "GetPromiseUserInputEventHandlingState"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -934,6 +1150,8 @@ provenance = [
 
 [[entry]]
 name = "GetPropertyKeys"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -943,6 +1161,8 @@ provenance = [
 
 [[entry]]
 name = "GetProxyHandlerExtra"
+arity = 1
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -952,6 +1172,8 @@ provenance = [
 
 [[entry]]
 name = "GetProxyHandlerFamily"
+arity = 0
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -961,6 +1183,8 @@ provenance = [
 
 [[entry]]
 name = "GetProxyPrivate"
+arity = 2
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -971,6 +1195,8 @@ provenance = [
 
 [[entry]]
 name = "GetProxyReservedSlot"
+arity = 3
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -985,6 +1211,8 @@ provenance = [
 
 [[entry]]
 name = "GetRealmErrorPrototype"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -993,6 +1221,8 @@ provenance = [
 
 [[entry]]
 name = "GetRealmFunctionPrototype"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -1001,6 +1231,8 @@ provenance = [
 
 [[entry]]
 name = "GetRealmGlobalOrNull"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1009,6 +1241,8 @@ provenance = [
 
 [[entry]]
 name = "GetRealmIteratorPrototype"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1017,6 +1251,8 @@ provenance = [
 
 [[entry]]
 name = "GetRealmKeyObject"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1025,6 +1261,8 @@ provenance = [
 
 [[entry]]
 name = "GetRealmObjectPrototype"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1036,6 +1274,8 @@ provenance = [
 
 [[entry]]
 name = "GetRealmPrincipals"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1045,6 +1285,8 @@ provenance = [
 
 [[entry]]
 name = "GetRustJSPrincipalsPrivate"
+arity = 1
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1054,6 +1296,8 @@ provenance = [
 
 [[entry]]
 name = "GetSavedFrameColumn"
+arity = 5
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1062,6 +1306,8 @@ provenance = [
 
 [[entry]]
 name = "GetSavedFrameFunctionDisplayName"
+arity = 5
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1070,6 +1316,8 @@ provenance = [
 
 [[entry]]
 name = "GetSavedFrameLine"
+arity = 5
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1078,6 +1326,8 @@ provenance = [
 
 [[entry]]
 name = "GetSavedFrameParent"
+arity = 5
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -1086,6 +1336,8 @@ provenance = [
 
 [[entry]]
 name = "GetSavedFrameSource"
+arity = 5
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1094,6 +1346,8 @@ provenance = [
 
 [[entry]]
 name = "GetScriptedCallerGlobal"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1102,6 +1356,8 @@ provenance = [
 
 [[entry]]
 name = "GetStaticPrototype"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1111,6 +1367,8 @@ provenance = [
 
 [[entry]]
 name = "GetUint32ArrayLengthAndData"
+arity = 4
+source = "gluebindings"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -1119,6 +1377,8 @@ provenance = [
 
 [[entry]]
 name = "GetUint8ArrayLengthAndData"
+arity = 4
+source = "gluebindings"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -1127,6 +1387,8 @@ provenance = [
 
 [[entry]]
 name = "GetUint8ClampedArrayLengthAndData"
+arity = 4
+source = "gluebindings"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -1135,6 +1397,8 @@ provenance = [
 
 [[entry]]
 name = "GetWeakMapEntry"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1143,6 +1407,8 @@ provenance = [
 
 [[entry]]
 name = "GetWellKnownSymbol"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1155,6 +1421,8 @@ provenance = [
 
 [[entry]]
 name = "GetWindowProxyClass"
+arity = 0
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1163,6 +1431,8 @@ provenance = [
 
 [[entry]]
 name = "HadFrontendErrors"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1171,6 +1441,8 @@ provenance = [
 
 [[entry]]
 name = "HasAnyMicroTasks"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1181,6 +1453,8 @@ provenance = [
 
 [[entry]]
 name = "HasDefinedArrayBufferDetachKey"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1189,6 +1463,8 @@ provenance = [
 
 [[entry]]
 name = "HeapBigIntWriteBarriers"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -1197,6 +1473,8 @@ provenance = [
 
 [[entry]]
 name = "HeapObjectWriteBarriers"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -1205,6 +1483,8 @@ provenance = [
 
 [[entry]]
 name = "HeapScriptWriteBarriers"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -1213,6 +1493,8 @@ provenance = [
 
 [[entry]]
 name = "HeapStringWriteBarriers"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -1221,6 +1503,8 @@ provenance = [
 
 [[entry]]
 name = "HeapValueWriteBarriers"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -1229,6 +1513,8 @@ provenance = [
 
 [[entry]]
 name = "HideScriptedCaller"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1237,6 +1523,8 @@ provenance = [
 
 [[entry]]
 name = "InitConsumeStreamCallback"
+arity = 3
+source = "jsapi"
 status = "empty"
 mode = "direct"
 provenance = [
@@ -1245,6 +1533,8 @@ provenance = [
 
 [[entry]]
 name = "InitSelfHostedCode"
+arity = 3
+source = "jsapi"
 status = "empty"
 mode = "indirect"
 provenance = [
@@ -1253,6 +1543,8 @@ provenance = [
 
 [[entry]]
 name = "InitializeMemoryReporter"
+arity = 1
+source = "gluebindings"
 status = "empty"
 mode = "direct"
 provenance = [
@@ -1261,6 +1553,8 @@ provenance = [
 
 [[entry]]
 name = "InstantiateGlobalStencil"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1269,6 +1563,8 @@ provenance = [
 
 [[entry]]
 name = "IsArgumentsObject"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1277,6 +1573,8 @@ provenance = [
 
 [[entry]]
 name = "IsArrayBufferObject"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1289,6 +1587,8 @@ provenance = [
 
 [[entry]]
 name = "IsArrayObject"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1299,6 +1599,8 @@ provenance = [
 
 [[entry]]
 name = "IsCallable"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1309,6 +1611,8 @@ provenance = [
 
 [[entry]]
 name = "IsConstructor"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1318,6 +1622,8 @@ provenance = [
 
 [[entry]]
 name = "IsDetachedArrayBufferObject"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1329,6 +1635,8 @@ provenance = [
 
 [[entry]]
 name = "IsJSMicroTask"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1338,6 +1646,8 @@ provenance = [
 
 [[entry]]
 name = "IsPromiseObject"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1349,6 +1659,8 @@ provenance = [
 
 [[entry]]
 name = "IsProxyHandlerFamily"
+arity = 1
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1357,6 +1669,8 @@ provenance = [
 
 [[entry]]
 name = "IsSharableCompartment"
+arity = 1
+source = "jsapi"
 status = "empty"
 mode = "direct"
 provenance = [
@@ -1365,6 +1679,8 @@ provenance = [
 
 [[entry]]
 name = "IsSystemCompartment"
+arity = 1
+source = "jsapi"
 status = "empty"
 mode = "direct"
 provenance = [
@@ -1373,6 +1689,8 @@ provenance = [
 
 [[entry]]
 name = "IsWeakMapObject"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1381,6 +1699,8 @@ provenance = [
 
 [[entry]]
 name = "IsWindowProxy"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1392,6 +1712,8 @@ provenance = [
 
 [[entry]]
 name = "IsWindowSlow"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -1401,6 +1723,8 @@ provenance = [
 
 [[entry]]
 name = "IsWrapper"
+arity = 1
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1411,6 +1735,8 @@ provenance = [
 
 [[entry]]
 name = "JS_AddExtraGCRootsTracer"
+arity = 3
+source = "jsapi"
 status = "empty"
 mode = "direct"
 provenance = [
@@ -1420,6 +1746,8 @@ provenance = [
 
 [[entry]]
 name = "JS_AddInterruptCallback"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1430,6 +1758,8 @@ provenance = [
 
 [[entry]]
 name = "JS_AlreadyHasOwnPropertyById"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1438,6 +1768,8 @@ provenance = [
 
 [[entry]]
 name = "JS_AtomizeAndPinString"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1449,6 +1781,8 @@ provenance = [
 
 [[entry]]
 name = "JS_AtomizeStringN"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1457,6 +1791,8 @@ provenance = [
 
 [[entry]]
 name = "JS_CallFunctionName"
+arity = 5
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1465,6 +1801,8 @@ provenance = [
 
 [[entry]]
 name = "JS_ClearPendingException"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1492,6 +1830,8 @@ provenance = [
 
 [[entry]]
 name = "JS_DefineDebuggerObject"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1500,6 +1840,8 @@ provenance = [
 
 [[entry]]
 name = "JS_DefineElement"
+arity = 5
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -1509,6 +1851,8 @@ provenance = [
 
 [[entry]]
 name = "JS_DefineFunction"
+arity = 6
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -1517,6 +1861,8 @@ provenance = [
 
 [[entry]]
 name = "JS_DefineFunctions"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1526,6 +1872,8 @@ provenance = [
 
 [[entry]]
 name = "JS_DefineProperties"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1535,6 +1883,8 @@ provenance = [
 
 [[entry]]
 name = "JS_DefineProperty"
+arity = 5
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1543,6 +1893,8 @@ provenance = [
 
 [[entry]]
 name = "JS_DefineProperty3"
+arity = 5
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1554,6 +1906,8 @@ provenance = [
 
 [[entry]]
 name = "JS_DefineProperty4"
+arity = 5
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1563,6 +1917,8 @@ provenance = [
 
 [[entry]]
 name = "JS_DefineProperty5"
+arity = 5
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1571,6 +1927,8 @@ provenance = [
 
 [[entry]]
 name = "JS_DefinePropertyById"
+arity = 5
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1581,6 +1939,8 @@ provenance = [
 
 [[entry]]
 name = "JS_DefinePropertyById2"
+arity = 5
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -1589,6 +1949,8 @@ provenance = [
 
 [[entry]]
 name = "JS_DefinePropertyById5"
+arity = 5
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1597,6 +1959,8 @@ provenance = [
 
 [[entry]]
 name = "JS_DefineUCProperty2"
+arity = 6
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1605,6 +1969,8 @@ provenance = [
 
 [[entry]]
 name = "JS_DeletePropertyById"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1616,6 +1982,8 @@ provenance = [
 
 [[entry]]
 name = "JS_DeprecatedStringHasLatin1Chars"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1629,6 +1997,8 @@ provenance = [
 
 [[entry]]
 name = "JS_DequeueNextMicroTask"
+arity = 2
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1638,6 +2008,8 @@ provenance = [
 
 [[entry]]
 name = "JS_DestroyContext"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -1646,6 +2018,8 @@ provenance = [
 
 [[entry]]
 name = "JS_DropPrincipals"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1656,6 +2030,8 @@ provenance = [
 
 [[entry]]
 name = "JS_EncodeStringToLatin1"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -1664,6 +2040,8 @@ provenance = [
 
 [[entry]]
 name = "JS_ErrorFromException"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1672,6 +2050,8 @@ provenance = [
 
 [[entry]]
 name = "JS_ExecuteScript"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1681,6 +2061,8 @@ provenance = [
 
 [[entry]]
 name = "JS_FireOnNewGlobalObject"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1689,6 +2071,8 @@ provenance = [
 
 [[entry]]
 name = "JS_ForOfIteratorInit"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -1697,6 +2081,8 @@ provenance = [
 
 [[entry]]
 name = "JS_ForOfIteratorNext"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -1705,6 +2091,8 @@ provenance = [
 
 [[entry]]
 name = "JS_ForOfIteratorValueIsIterable"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -1713,6 +2101,8 @@ provenance = [
 
 [[entry]]
 name = "JS_ForwardGetPropertyTo"
+arity = 5
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1724,6 +2114,8 @@ provenance = [
 
 [[entry]]
 name = "JS_ForwardSetPropertyTo"
+arity = 6
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1734,6 +2126,8 @@ provenance = [
 
 [[entry]]
 name = "JS_FreezeObject"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1742,6 +2136,8 @@ provenance = [
 
 [[entry]]
 name = "JS_GC"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1755,6 +2151,8 @@ provenance = [
 
 [[entry]]
 name = "JS_GetArrayBufferViewBuffer"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1768,6 +2166,8 @@ provenance = [
 
 [[entry]]
 name = "JS_GetArrayBufferViewByteLength"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1776,6 +2176,8 @@ provenance = [
 
 [[entry]]
 name = "JS_GetArrayBufferViewByteOffset"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1784,6 +2186,8 @@ provenance = [
 
 [[entry]]
 name = "JS_GetArrayBufferViewType"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1792,6 +2196,8 @@ provenance = [
 
 [[entry]]
 name = "JS_GetElement"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1805,6 +2211,8 @@ provenance = [
 
 [[entry]]
 name = "JS_GetEmptyString"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -1813,6 +2221,8 @@ provenance = [
 
 [[entry]]
 name = "JS_GetFunctionArity"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1821,6 +2231,8 @@ provenance = [
 
 [[entry]]
 name = "JS_GetFunctionDisplayId"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1829,6 +2241,8 @@ provenance = [
 
 [[entry]]
 name = "JS_GetFunctionId"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1837,6 +2251,8 @@ provenance = [
 
 [[entry]]
 name = "JS_GetFunctionObject"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1853,6 +2269,8 @@ provenance = [
 
 [[entry]]
 name = "JS_GetGCParameter"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1861,6 +2279,8 @@ provenance = [
 
 [[entry]]
 name = "JS_GetGlobalFromScript"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1869,6 +2289,8 @@ provenance = [
 
 [[entry]]
 name = "JS_GetLatin1StringCharsAndLength"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1880,6 +2302,8 @@ provenance = [
 
 [[entry]]
 name = "JS_GetModulePrivate"
+arity = 2
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1889,6 +2313,8 @@ provenance = [
 
 [[entry]]
 name = "JS_GetOwnPropertyDescriptorById"
+arity = 5
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1899,6 +2325,8 @@ provenance = [
 
 [[entry]]
 name = "JS_GetPendingException"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1915,6 +2343,8 @@ provenance = [
 
 [[entry]]
 name = "JS_GetPromiseResult"
+arity = 2
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1924,6 +2354,8 @@ provenance = [
 
 [[entry]]
 name = "JS_GetProperty"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1932,6 +2364,8 @@ provenance = [
 
 [[entry]]
 name = "JS_GetPropertyById"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1941,6 +2375,8 @@ provenance = [
 
 [[entry]]
 name = "JS_GetPropertyDescriptorById"
+arity = 6
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -1949,6 +2385,8 @@ provenance = [
 
 [[entry]]
 name = "JS_GetPrototype"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1959,6 +2397,8 @@ provenance = [
 
 [[entry]]
 name = "JS_GetReservedSlot"
+arity = 3
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1971,6 +2411,8 @@ provenance = [
 
 [[entry]]
 name = "JS_GetRuntime"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -1979,6 +2421,8 @@ provenance = [
 
 [[entry]]
 name = "JS_GetScriptPrivate"
+arity = 2
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1988,6 +2432,8 @@ provenance = [
 
 [[entry]]
 name = "JS_GetScriptedCallerPrivate"
+arity = 2
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -1996,6 +2442,8 @@ provenance = [
 
 [[entry]]
 name = "JS_GetStringLength"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2004,6 +2452,8 @@ provenance = [
 
 [[entry]]
 name = "JS_GetTwoByteStringCharsAndLength"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2014,6 +2464,8 @@ provenance = [
 
 [[entry]]
 name = "JS_GetTypedArrayLength"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2022,6 +2474,8 @@ provenance = [
 
 [[entry]]
 name = "JS_GetTypedArraySharedness"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -2030,6 +2484,8 @@ provenance = [
 
 [[entry]]
 name = "JS_GlobalObjectTraceHook"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -2038,6 +2494,8 @@ provenance = [
 
 [[entry]]
 name = "JS_HasOwnProperty"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2047,6 +2505,8 @@ provenance = [
 
 [[entry]]
 name = "JS_HasOwnPropertyById"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2058,6 +2518,8 @@ provenance = [
 
 [[entry]]
 name = "JS_HasProperty"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2066,6 +2528,8 @@ provenance = [
 
 [[entry]]
 name = "JS_HasPropertyById"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2078,6 +2542,8 @@ provenance = [
 
 [[entry]]
 name = "JS_HoldPrincipals"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2088,6 +2554,8 @@ provenance = [
 
 [[entry]]
 name = "JS_IdToValue"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2096,6 +2564,8 @@ provenance = [
 
 [[entry]]
 name = "JS_IndexToId"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2104,6 +2574,8 @@ provenance = [
 
 [[entry]]
 name = "JS_Init"
+arity = 0
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -2112,6 +2584,8 @@ provenance = [
 
 [[entry]]
 name = "JS_InitDestroyPrincipalsCallback"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2120,6 +2594,8 @@ provenance = [
 
 [[entry]]
 name = "JS_InitReadPrincipalsCallback"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2128,6 +2604,8 @@ provenance = [
 
 [[entry]]
 name = "JS_InitializePropertiesFromCompatibleNativeObject"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2138,6 +2616,8 @@ provenance = [
 
 [[entry]]
 name = "JS_IsArrayBufferViewObject"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2151,6 +2631,8 @@ provenance = [
 
 [[entry]]
 name = "JS_IsDeadWrapper"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2159,6 +2641,8 @@ provenance = [
 
 [[entry]]
 name = "JS_IsExceptionPending"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2168,6 +2652,8 @@ provenance = [
 
 [[entry]]
 name = "JS_IsGlobalObject"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2177,6 +2663,8 @@ provenance = [
 
 [[entry]]
 name = "JS_IsIdentifier"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2185,6 +2673,8 @@ provenance = [
 
 [[entry]]
 name = "JS_IsTypedArrayObject"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2193,6 +2683,8 @@ provenance = [
 
 [[entry]]
 name = "JS_IterateCompartments"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2201,6 +2693,8 @@ provenance = [
 
 [[entry]]
 name = "JS_LinkConstructorAndPrototype"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2209,6 +2703,8 @@ provenance = [
 
 [[entry]]
 name = "JS_MayResolveStandardClass"
+arity = 3
+source = "jsapi"
 status = "empty"
 mode = "direct"
 provenance = [
@@ -2217,6 +2713,8 @@ provenance = [
 
 [[entry]]
 name = "JS_MaybeGC"
+arity = 1
+source = "jsapi"
 status = "empty"
 mode = "direct"
 provenance = [
@@ -2225,6 +2723,8 @@ provenance = [
 
 [[entry]]
 name = "JS_NewBigInt64ArrayWithBuffer"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2233,6 +2733,8 @@ provenance = [
 
 [[entry]]
 name = "JS_NewBigUint64ArrayWithBuffer"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2241,6 +2743,8 @@ provenance = [
 
 [[entry]]
 name = "JS_NewContext"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -2249,6 +2753,8 @@ provenance = [
 
 [[entry]]
 name = "JS_NewDataView"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2257,6 +2763,8 @@ provenance = [
 
 [[entry]]
 name = "JS_NewEnumerateStandardClasses"
+arity = 4
+source = "jsapi"
 status = "empty"
 mode = "direct"
 provenance = [
@@ -2265,6 +2773,8 @@ provenance = [
 
 [[entry]]
 name = "JS_NewFloat16ArrayWithBuffer"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2273,6 +2783,8 @@ provenance = [
 
 [[entry]]
 name = "JS_NewFloat32Array"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -2281,6 +2793,8 @@ provenance = [
 
 [[entry]]
 name = "JS_NewFloat32ArrayWithBuffer"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2289,6 +2803,8 @@ provenance = [
 
 [[entry]]
 name = "JS_NewFloat64Array"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -2297,6 +2813,8 @@ provenance = [
 
 [[entry]]
 name = "JS_NewFloat64ArrayWithBuffer"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2305,6 +2823,8 @@ provenance = [
 
 [[entry]]
 name = "JS_NewFunction"
+arity = 5
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2317,6 +2837,8 @@ provenance = [
 
 [[entry]]
 name = "JS_NewGlobalObject"
+arity = 5
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2327,6 +2849,8 @@ provenance = [
 
 [[entry]]
 name = "JS_NewInt16ArrayWithBuffer"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2335,6 +2859,8 @@ provenance = [
 
 [[entry]]
 name = "JS_NewInt32Array"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -2343,6 +2869,8 @@ provenance = [
 
 [[entry]]
 name = "JS_NewInt32ArrayWithBuffer"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2351,6 +2879,8 @@ provenance = [
 
 [[entry]]
 name = "JS_NewInt8ArrayWithBuffer"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2359,6 +2889,8 @@ provenance = [
 
 [[entry]]
 name = "JS_NewObject"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2367,6 +2899,8 @@ provenance = [
 
 [[entry]]
 name = "JS_NewObjectWithGivenProto"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2377,6 +2911,8 @@ provenance = [
 
 [[entry]]
 name = "JS_NewObjectWithoutMetadata"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -2385,6 +2921,8 @@ provenance = [
 
 [[entry]]
 name = "JS_NewPlainObject"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2397,6 +2935,8 @@ provenance = [
 
 [[entry]]
 name = "JS_NewRealmOptions"
+arity = 0
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -2405,6 +2945,8 @@ provenance = [
 
 [[entry]]
 name = "JS_NewStringCopyN"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2415,6 +2957,8 @@ provenance = [
 
 [[entry]]
 name = "JS_NewStringCopyUTF8N"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2424,6 +2968,8 @@ provenance = [
 
 [[entry]]
 name = "JS_NewUint16ArrayWithBuffer"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2432,6 +2978,8 @@ provenance = [
 
 [[entry]]
 name = "JS_NewUint32Array"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -2440,6 +2988,8 @@ provenance = [
 
 [[entry]]
 name = "JS_NewUint32ArrayWithBuffer"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2448,6 +2998,8 @@ provenance = [
 
 [[entry]]
 name = "JS_NewUint8Array"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -2456,6 +3008,8 @@ provenance = [
 
 [[entry]]
 name = "JS_NewUint8ArrayWithBuffer"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2464,6 +3018,8 @@ provenance = [
 
 [[entry]]
 name = "JS_NewUint8ClampedArray"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -2472,6 +3028,8 @@ provenance = [
 
 [[entry]]
 name = "JS_NewUint8ClampedArrayWithBuffer"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2480,6 +3038,8 @@ provenance = [
 
 [[entry]]
 name = "JS_ParseJSON"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2490,6 +3050,8 @@ provenance = [
 
 [[entry]]
 name = "JS_ReadBytes"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2498,6 +3060,8 @@ provenance = [
 
 [[entry]]
 name = "JS_ReadStructuredClone"
+arity = 8
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2506,6 +3070,8 @@ provenance = [
 
 [[entry]]
 name = "JS_ReadUint32Pair"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2515,6 +3081,8 @@ provenance = [
 
 [[entry]]
 name = "JS_RequestInterruptCallback"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -2523,6 +3091,8 @@ provenance = [
 
 [[entry]]
 name = "JS_ResolveStandardClass"
+arity = 4
+source = "jsapi"
 status = "empty"
 mode = "direct"
 provenance = [
@@ -2531,6 +3101,8 @@ provenance = [
 
 [[entry]]
 name = "JS_SetElement"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -2539,6 +3111,8 @@ provenance = [
 
 [[entry]]
 name = "JS_SetGCCallback"
+arity = 3
+source = "jsapi"
 status = "empty"
 mode = "direct"
 provenance = [
@@ -2547,6 +3121,8 @@ provenance = [
 
 [[entry]]
 name = "JS_SetGCParameter"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2569,6 +3145,8 @@ provenance = [
 
 [[entry]]
 name = "JS_SetGlobalJitCompilerOption"
+arity = 3
+source = "jsapi"
 status = "empty"
 mode = "direct"
 provenance = [
@@ -2582,6 +3160,8 @@ provenance = [
 
 [[entry]]
 name = "JS_SetImmutablePrototype"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2590,6 +3170,8 @@ provenance = [
 
 [[entry]]
 name = "JS_SetNativeStackQuota"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -2598,6 +3180,8 @@ provenance = [
 
 [[entry]]
 name = "JS_SetOffthreadIonCompilationEnabled"
+arity = 2
+source = "jsapi"
 status = "empty"
 mode = "direct"
 provenance = [
@@ -2606,6 +3190,8 @@ provenance = [
 
 [[entry]]
 name = "JS_SetPendingException"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2614,6 +3200,8 @@ provenance = [
 
 [[entry]]
 name = "JS_SetProperty"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2622,6 +3210,8 @@ provenance = [
 
 [[entry]]
 name = "JS_SetPrototype"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2631,6 +3221,8 @@ provenance = [
 
 [[entry]]
 name = "JS_SetReservedSlot"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2642,6 +3234,8 @@ provenance = [
 
 [[entry]]
 name = "JS_SetSecurityCallbacks"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2650,6 +3244,8 @@ provenance = [
 
 [[entry]]
 name = "JS_SetTrustedPrincipals"
+arity = 2
+source = "jsapi"
 status = "empty"
 mode = "direct"
 provenance = [
@@ -2658,6 +3254,8 @@ provenance = [
 
 [[entry]]
 name = "JS_ShutDown"
+arity = 0
+source = "jsapi"
 status = "empty"
 mode = "indirect"
 provenance = [
@@ -2666,6 +3264,8 @@ provenance = [
 
 [[entry]]
 name = "JS_StackCapture_AllFrames"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -2674,6 +3274,8 @@ provenance = [
 
 [[entry]]
 name = "JS_StackCapture_MaxFrames"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -2682,6 +3284,8 @@ provenance = [
 
 [[entry]]
 name = "JS_Stringify"
+arity = 6
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2690,6 +3294,8 @@ provenance = [
 
 [[entry]]
 name = "JS_TransplantObject"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2698,6 +3304,8 @@ provenance = [
 
 [[entry]]
 name = "JS_TypeOfValue"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2706,6 +3314,8 @@ provenance = [
 
 [[entry]]
 name = "JS_ValueToFunction"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2714,6 +3324,8 @@ provenance = [
 
 [[entry]]
 name = "JS_ValueToObject"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -2722,6 +3334,8 @@ provenance = [
 
 [[entry]]
 name = "JS_ValueToSource"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2731,6 +3345,8 @@ provenance = [
 
 [[entry]]
 name = "JS_WrapObject"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2744,6 +3360,8 @@ provenance = [
 
 [[entry]]
 name = "JS_WrapValue"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2754,6 +3372,8 @@ provenance = [
 
 [[entry]]
 name = "JS_WriteBytes"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2762,6 +3382,8 @@ provenance = [
 
 [[entry]]
 name = "JS_WriteStructuredClone"
+arity = 8
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2770,6 +3392,8 @@ provenance = [
 
 [[entry]]
 name = "JS_WriteUint32PairUnchecked"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2780,6 +3404,8 @@ provenance = [
 
 [[entry]]
 name = "JobQueueIsEmpty"
+arity = 1
+source = "jsapi"
 status = "empty"
 mode = "direct"
 provenance = [
@@ -2788,6 +3414,8 @@ provenance = [
 
 [[entry]]
 name = "JobQueueMayNotBeEmpty"
+arity = 1
+source = "jsapi"
 status = "empty"
 mode = "direct"
 provenance = [
@@ -2796,6 +3424,8 @@ provenance = [
 
 [[entry]]
 name = "LeaveRealm"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2805,6 +3435,8 @@ provenance = [
 
 [[entry]]
 name = "LoadRequestedModules1"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2814,6 +3446,8 @@ provenance = [
 
 [[entry]]
 name = "MapEntries"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2822,6 +3456,8 @@ provenance = [
 
 [[entry]]
 name = "MapSize"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2830,6 +3466,8 @@ provenance = [
 
 [[entry]]
 name = "MaybeGetHostDefinedDataFromJSMicroTask"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2838,6 +3476,8 @@ provenance = [
 
 [[entry]]
 name = "MaybeGetPromiseFromJSMicroTask"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2846,6 +3486,8 @@ provenance = [
 
 [[entry]]
 name = "ModuleEvaluate"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2855,6 +3497,8 @@ provenance = [
 
 [[entry]]
 name = "ModuleLink"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2864,6 +3508,8 @@ provenance = [
 
 [[entry]]
 name = "NewArrayBuffer"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2873,6 +3519,8 @@ provenance = [
 
 [[entry]]
 name = "NewArrayBufferWithContents"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2881,6 +3529,8 @@ provenance = [
 
 [[entry]]
 name = "NewArrayObject"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2890,6 +3540,8 @@ provenance = [
 
 [[entry]]
 name = "NewArrayObject1"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2901,6 +3553,8 @@ provenance = [
 
 [[entry]]
 name = "NewCompileOptions"
+arity = 3
+source = "gluebindings"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -2909,6 +3563,8 @@ provenance = [
 
 [[entry]]
 name = "NewDateObject"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2919,6 +3575,8 @@ provenance = [
 
 [[entry]]
 name = "NewEnvironmentChain"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -2927,6 +3585,8 @@ provenance = [
 
 [[entry]]
 name = "NewExternalArrayBuffer"
+arity = 5
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2935,6 +3595,8 @@ provenance = [
 
 [[entry]]
 name = "NewFrontendContext"
+arity = 0
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -2943,6 +3605,8 @@ provenance = [
 
 [[entry]]
 name = "NewFunctionWithReserved"
+arity = 5
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2953,6 +3617,8 @@ provenance = [
 
 [[entry]]
 name = "NewJSAutoStructuredCloneBuffer"
+arity = 2
+source = "gluebindings"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -2961,6 +3627,8 @@ provenance = [
 
 [[entry]]
 name = "NewPromiseObject"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2969,6 +3637,8 @@ provenance = [
 
 [[entry]]
 name = "NewProxyObject"
+arity = 6
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2980,6 +3650,8 @@ provenance = [
 
 [[entry]]
 name = "NewUCRegExpObject"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2988,6 +3660,8 @@ provenance = [
 
 [[entry]]
 name = "NewWeakMapObject"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -2996,6 +3670,8 @@ provenance = [
 
 [[entry]]
 name = "NewWindowProxy"
+arity = 3
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3004,6 +3680,8 @@ provenance = [
 
 [[entry]]
 name = "ObjectIsDate"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3013,6 +3691,8 @@ provenance = [
 
 [[entry]]
 name = "ObjectIsRegExp"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3021,6 +3701,8 @@ provenance = [
 
 [[entry]]
 name = "OwningCompileOptions_for_fc"
+arity = 2
+source = "gluebindings"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3029,6 +3711,8 @@ provenance = [
 
 [[entry]]
 name = "PendingExceptionStackInfo"
+arity = 7
+source = "gluebindings"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3037,6 +3721,8 @@ provenance = [
 
 [[entry]]
 name = "PrepareForInstantiate"
+arity = 3
+source = "jsapi"
 status = "empty"
 mode = "indirect"
 provenance = [
@@ -3045,6 +3731,8 @@ provenance = [
 
 [[entry]]
 name = "RUST_FUNCTION_VALUE_TO_JITINFO"
+arity = 1
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3054,6 +3742,8 @@ provenance = [
 
 [[entry]]
 name = "RUST_INTERNED_STRING_TO_JSID"
+arity = 3
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3064,6 +3754,8 @@ provenance = [
 
 [[entry]]
 name = "RUST_JSID_IS_VOID"
+arity = 1
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3072,6 +3764,8 @@ provenance = [
 
 [[entry]]
 name = "RUST_SYMBOL_TO_JSID"
+arity = 2
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3080,6 +3774,8 @@ provenance = [
 
 [[entry]]
 name = "RealmBehaviorsRef"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3088,6 +3784,8 @@ provenance = [
 
 [[entry]]
 name = "RealmCreationOptionsRef"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3096,6 +3794,8 @@ provenance = [
 
 [[entry]]
 name = "RegisterScriptEnvironmentPreparer"
+arity = 2
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3104,6 +3804,8 @@ provenance = [
 
 [[entry]]
 name = "RejectPromise"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3112,6 +3814,8 @@ provenance = [
 
 [[entry]]
 name = "RemoveAssociatedMemory"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3121,6 +3825,8 @@ provenance = [
 
 [[entry]]
 name = "RemoveRawValueRoot"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3129,6 +3835,8 @@ provenance = [
 
 [[entry]]
 name = "ResolvePromise"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3137,6 +3845,8 @@ provenance = [
 
 [[entry]]
 name = "RunJSMicroTask"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3145,6 +3855,8 @@ provenance = [
 
 [[entry]]
 name = "RunScriptEnvironmentPreparerClosure"
+arity = 2
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3153,6 +3865,8 @@ provenance = [
 
 [[entry]]
 name = "RuntimeHeapState"
+arity = 0
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3161,6 +3875,8 @@ provenance = [
 
 [[entry]]
 name = "SameValue"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3170,6 +3886,8 @@ provenance = [
 
 [[entry]]
 name = "SetAnyPromiseIsHandled"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3178,6 +3896,8 @@ provenance = [
 
 [[entry]]
 name = "SetArrayLength"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3187,6 +3907,8 @@ provenance = [
 
 [[entry]]
 name = "SetBuildId"
+arity = 3
+source = "gluebindings"
 status = "empty"
 mode = "direct"
 provenance = [
@@ -3195,6 +3917,8 @@ provenance = [
 
 [[entry]]
 name = "SetDOMCallbacks"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3203,6 +3927,8 @@ provenance = [
 
 [[entry]]
 name = "SetDOMProxyInformation"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3211,6 +3937,8 @@ provenance = [
 
 [[entry]]
 name = "SetDataPropertyDescriptor"
+arity = 3
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3219,6 +3947,8 @@ provenance = [
 
 [[entry]]
 name = "SetFunctionNativeReserved"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3232,6 +3962,8 @@ provenance = [
 
 [[entry]]
 name = "SetGCSliceCallback"
+arity = 2
+source = "jsapi"
 status = "empty"
 mode = "direct"
 provenance = [
@@ -3240,6 +3972,8 @@ provenance = [
 
 [[entry]]
 name = "SetJobQueue"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3248,6 +3982,8 @@ provenance = [
 
 [[entry]]
 name = "SetModuleLoadHook"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3256,6 +3992,8 @@ provenance = [
 
 [[entry]]
 name = "SetModuleMetadataHook"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3264,6 +4002,8 @@ provenance = [
 
 [[entry]]
 name = "SetModulePrivate"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3272,6 +4012,8 @@ provenance = [
 
 [[entry]]
 name = "SetNativeStackQuota"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3280,6 +4022,8 @@ provenance = [
 
 [[entry]]
 name = "SetPreserveWrapperCallbacks"
+arity = 3
+source = "jsapi"
 status = "empty"
 mode = "direct"
 provenance = [
@@ -3288,6 +4032,8 @@ provenance = [
 
 [[entry]]
 name = "SetProcessBuildIdOp"
+arity = 1
+source = "jsapi"
 status = "empty"
 mode = "direct"
 provenance = [
@@ -3296,6 +4042,8 @@ provenance = [
 
 [[entry]]
 name = "SetPromiseRejectionTrackerCallback"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3304,6 +4052,8 @@ provenance = [
 
 [[entry]]
 name = "SetPromiseUserInputEventHandlingState"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3312,6 +4062,8 @@ provenance = [
 
 [[entry]]
 name = "SetPropertyIgnoringNamedGetter"
+arity = 7
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3322,6 +4074,8 @@ provenance = [
 
 [[entry]]
 name = "SetProxyPrivate"
+arity = 2
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3330,6 +4084,8 @@ provenance = [
 
 [[entry]]
 name = "SetProxyReservedSlot"
+arity = 3
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3349,6 +4105,8 @@ provenance = [
 
 [[entry]]
 name = "SetRealmPrincipals"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3357,6 +4115,8 @@ provenance = [
 
 [[entry]]
 name = "SetScriptPrivate"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3365,6 +4125,8 @@ provenance = [
 
 [[entry]]
 name = "SetScriptPrivateReferenceHooks"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3373,6 +4135,8 @@ provenance = [
 
 [[entry]]
 name = "SetUpEventLoopDispatch"
+arity = 5
+source = "gluebindings"
 status = "empty"
 mode = "direct"
 provenance = [
@@ -3381,6 +4145,8 @@ provenance = [
 
 [[entry]]
 name = "SetWarningReporter"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3389,6 +4155,8 @@ provenance = [
 
 [[entry]]
 name = "SetWeakMapEntry"
+arity = 4
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3397,6 +4165,8 @@ provenance = [
 
 [[entry]]
 name = "SetWindowProxy"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3407,6 +4177,8 @@ provenance = [
 
 [[entry]]
 name = "SetWindowProxyClass"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3415,6 +4187,8 @@ provenance = [
 
 [[entry]]
 name = "SliceRootedIdVector"
+arity = 2
+source = "gluebindings"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3423,6 +4197,8 @@ provenance = [
 
 [[entry]]
 name = "StackGCVectorStringAtIndex"
+arity = 2
+source = "gluebindings"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3431,6 +4207,8 @@ provenance = [
 
 [[entry]]
 name = "StackGCVectorStringLength"
+arity = 1
+source = "gluebindings"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3439,6 +4217,8 @@ provenance = [
 
 [[entry]]
 name = "StackGCVectorValueAtIndex"
+arity = 2
+source = "gluebindings"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3447,6 +4227,8 @@ provenance = [
 
 [[entry]]
 name = "StackGCVectorValueLength"
+arity = 1
+source = "gluebindings"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3455,6 +4237,8 @@ provenance = [
 
 [[entry]]
 name = "StealArrayBufferContents"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3463,6 +4247,8 @@ provenance = [
 
 [[entry]]
 name = "StencilRelease"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3471,6 +4257,8 @@ provenance = [
 
 [[entry]]
 name = "StreamConsumerConsumeChunk"
+arity = 3
+source = "gluebindings"
 status = "todo"
 mode = "direct"
 provenance = [
@@ -3479,6 +4267,8 @@ provenance = [
 
 [[entry]]
 name = "StreamConsumerNoteResponseURLs"
+arity = 3
+source = "gluebindings"
 status = "todo"
 mode = "direct"
 provenance = [
@@ -3487,6 +4277,8 @@ provenance = [
 
 [[entry]]
 name = "StreamConsumerStreamEnd"
+arity = 1
+source = "gluebindings"
 status = "todo"
 mode = "direct"
 provenance = [
@@ -3495,6 +4287,8 @@ provenance = [
 
 [[entry]]
 name = "StreamConsumerStreamError"
+arity = 2
+source = "gluebindings"
 status = "todo"
 mode = "direct"
 provenance = [
@@ -3503,6 +4297,8 @@ provenance = [
 
 [[entry]]
 name = "StringIsArrayIndex"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3511,6 +4307,8 @@ provenance = [
 
 [[entry]]
 name = "ThreadStackQuotaForSize"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3519,6 +4317,8 @@ provenance = [
 
 [[entry]]
 name = "ThrowOnModuleEvaluationFailure"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3527,6 +4327,8 @@ provenance = [
 
 [[entry]]
 name = "ToBooleanSlow"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3535,6 +4337,8 @@ provenance = [
 
 [[entry]]
 name = "ToInt32Slow"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3543,6 +4347,8 @@ provenance = [
 
 [[entry]]
 name = "ToInt64Slow"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3551,6 +4357,8 @@ provenance = [
 
 [[entry]]
 name = "ToJSON"
+arity = 6
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3559,6 +4367,8 @@ provenance = [
 
 [[entry]]
 name = "ToMaybeWrappedJSMicroTask"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3567,6 +4377,8 @@ provenance = [
 
 [[entry]]
 name = "ToNumberSlow"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3575,6 +4387,8 @@ provenance = [
 
 [[entry]]
 name = "ToStringSlow"
+arity = 2
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3583,6 +4397,8 @@ provenance = [
 
 [[entry]]
 name = "ToUint16Slow"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3591,6 +4407,8 @@ provenance = [
 
 [[entry]]
 name = "ToUint32Slow"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3599,6 +4417,8 @@ provenance = [
 
 [[entry]]
 name = "ToUint64Slow"
+arity = 3
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3607,6 +4427,8 @@ provenance = [
 
 [[entry]]
 name = "ToWindowIfWindowProxy"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3615,6 +4437,8 @@ provenance = [
 
 [[entry]]
 name = "ToWindowProxyIfWindowSlow"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3625,6 +4449,8 @@ provenance = [
 
 [[entry]]
 name = "TraceValueArray"
+arity = 3
+source = "jsapi"
 status = "empty"
 mode = "indirect"
 provenance = [
@@ -3633,6 +4459,8 @@ provenance = [
 
 [[entry]]
 name = "UncheckedUnwrapObject"
+arity = 2
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3642,6 +4470,8 @@ provenance = [
 
 [[entry]]
 name = "UnhideScriptedCaller"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3650,6 +4480,8 @@ provenance = [
 
 [[entry]]
 name = "UnwrapArrayBuffer"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3658,6 +4490,8 @@ provenance = [
 
 [[entry]]
 name = "UnwrapArrayBufferView"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3666,6 +4500,8 @@ provenance = [
 
 [[entry]]
 name = "UnwrapFloat32Array"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3674,6 +4510,8 @@ provenance = [
 
 [[entry]]
 name = "UnwrapFloat64Array"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3682,6 +4520,8 @@ provenance = [
 
 [[entry]]
 name = "UnwrapInt32Array"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3690,6 +4530,8 @@ provenance = [
 
 [[entry]]
 name = "UnwrapObjectDynamic"
+arity = 3
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3699,6 +4541,8 @@ provenance = [
 
 [[entry]]
 name = "UnwrapObjectStatic"
+arity = 1
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3709,6 +4553,8 @@ provenance = [
 
 [[entry]]
 name = "UnwrapUint32Array"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3717,6 +4563,8 @@ provenance = [
 
 [[entry]]
 name = "UnwrapUint8Array"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3725,6 +4573,8 @@ provenance = [
 
 [[entry]]
 name = "UnwrapUint8ClampedArray"
+arity = 1
+source = "jsapi"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3733,6 +4583,8 @@ provenance = [
 
 [[entry]]
 name = "WrapperNew"
+arity = 4
+source = "gluebindings"
 status = "implemented"
 mode = "indirect"
 provenance = [
@@ -3741,6 +4593,8 @@ provenance = [
 
 [[entry]]
 name = "WriteBytesToJSStructuredCloneData"
+arity = 3
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [
@@ -3749,6 +4603,8 @@ provenance = [
 
 [[entry]]
 name = "int_to_jsid"
+arity = 2
+source = "gluebindings"
 status = "implemented"
 mode = "direct"
 provenance = [

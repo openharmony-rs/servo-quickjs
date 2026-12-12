@@ -12,73 +12,99 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import scope_manifest
 
 
+def inventory_entry(name, arity=1, source="jsapi", status="implemented"):
+    return {"name": name, "arity": arity, "source": source, "status": status}
+
+
+def reviewed_entry(name, mode, evidence, source=None, arity=None):
+    return {
+        "name": name,
+        "source": source,
+        "arity": arity,
+        "mode": mode,
+        "evidence": f"reviewed: {evidence}",
+    }
+
+
+PROXY_OVERLOADS = [
+    inventory_entry("NewProxyObject", 5, "jsapi", "todo"),
+    inventory_entry("NewProxyObject", 6, "gluebindings"),
+]
+
+
 class ReviewedUsageTest(unittest.TestCase):
     def test_reviewed_usage_adds_direct_and_indirect_entries(self):
         direct = collections.defaultdict(list)
         reached = collections.defaultdict(set)
-        reviewed = {
-            "JS_InitializePropertiesFromCompatibleNativeObject": {
-                "mode": "direct",
-                "evidence": "reviewed: wrap.rs:134",
-            },
-            "AppendToEnvironmentChain": {
-                "mode": "indirect",
-                "evidence": "reviewed: rust.rs:1263",
-            },
-        }
-        entries = {
-            "JS_InitializePropertiesFromCompatibleNativeObject",
-            "AppendToEnvironmentChain",
+        reviewed = [
+            reviewed_entry(
+                "JS_InitializePropertiesFromCompatibleNativeObject", "direct", "wrap.rs:134"
+            ),
+            reviewed_entry("AppendToEnvironmentChain", "indirect", "rust.rs:1263"),
+        ]
+        by_name = {
+            name: [inventory_entry(name)]
+            for name in (
+                "JS_InitializePropertiesFromCompatibleNativeObject",
+                "AppendToEnvironmentChain",
+            )
         }
 
-        scope_manifest.merge_reviewed_usage(direct, reached, reviewed, entries)
+        merged = scope_manifest.merge_reviewed_usage(direct, reached, reviewed, by_name)
 
-        self.assertEqual(
-            direct["JS_InitializePropertiesFromCompatibleNativeObject"],
-            ["reviewed: wrap.rs:134"],
-        )
-        self.assertEqual(reached["AppendToEnvironmentChain"], {"reviewed: rust.rs:1263"})
-        self.assertNotIn("AppendToEnvironmentChain", direct)
+        initialize = ("JS_InitializePropertiesFromCompatibleNativeObject", 1, "jsapi")
+        append = ("AppendToEnvironmentChain", 1, "jsapi")
+        self.assertEqual(direct[initialize], ["reviewed: wrap.rs:134"])
+        self.assertEqual(reached[append], {"reviewed: rust.rs:1263"})
+        self.assertNotIn(append, direct)
+        self.assertEqual(merged[append]["mode"], "indirect")
 
     def test_unknown_reviewed_entry_is_rejected(self):
         with self.assertRaises(SystemExit):
             scope_manifest.merge_reviewed_usage(
                 collections.defaultdict(list),
                 collections.defaultdict(set),
-                {"NotInManifest": {"mode": "indirect", "evidence": "reviewed: nowhere"}},
-                {"JS_NewPlainObject"},
+                [reviewed_entry("NotInManifest", "indirect", "nowhere")],
+                {"JS_NewPlainObject": [inventory_entry("JS_NewPlainObject")]},
             )
 
+    def test_reviewed_overload_needs_a_source(self):
+        by_name = {"NewProxyObject": PROXY_OVERLOADS}
+        with self.assertRaisesRegex(SystemExit, "matches 2 inventory entries"):
+            scope_manifest.merge_reviewed_usage(
+                collections.defaultdict(list),
+                collections.defaultdict(set),
+                [reviewed_entry("NewProxyObject", "direct", "wrap.rs:1")],
+                by_name,
+            )
+
+        direct = collections.defaultdict(list)
+        scope_manifest.merge_reviewed_usage(
+            direct,
+            collections.defaultdict(set),
+            [reviewed_entry("NewProxyObject", "direct", "wrap.rs:1", source="gluebindings")],
+            by_name,
+        )
+        self.assertEqual(list(direct), [("NewProxyObject", 6, "gluebindings")])
+
     def test_rendered_mode_matches_the_checker_for_reviewed_entries(self):
-        by_name = {
-            "AddAssociatedMemory": [{
-                "status": "implemented",
-                "kind": "function",
-                "signature": "AddAssociatedMemory()",
-            }],
-            "Other": [{
-                "status": "implemented",
-                "kind": "function",
-                "signature": "Other()",
-            }],
-        }
+        key = ("AddAssociatedMemory", 1, "jsapi")
         result = {
-            "manifest": by_name,
-            "direct": {"AddAssociatedMemory": ["servo/a.rs:1"]},
-            "via": {"AddAssociatedMemory": {"reviewed: wrap.rs:1"}},
-            "used": {"AddAssociatedMemory"},
-            "reviewed": {
-                "AddAssociatedMemory": {
-                    "mode": "indirect",
-                    "evidence": "reviewed: wrap.rs:1",
-                }
+            "manifest": {
+                "AddAssociatedMemory": [inventory_entry("AddAssociatedMemory")],
+                "Other": [inventory_entry("Other")],
             },
+            "direct": {key: ["servo/a.rs:1"]},
+            "via": {key: {"reviewed: wrap.rs:1"}},
+            "used": {key},
+            "reviewed": {key: {"mode": "indirect", "evidence": "reviewed: wrap.rs:1"}},
         }
 
         rendered = scope_manifest.render_scope(result)
 
         self.assertIn('mode = "indirect"', rendered)
         self.assertIn("reviewed: wrap.rs:1", rendered)
+        self.assertIn('arity = 1\nsource = "jsapi"', rendered)
 
     def test_regeneration_hint_uses_the_public_scan_command(self):
         rendered = scope_manifest.render_scope(
@@ -190,6 +216,98 @@ fn real(cx: &mut JSContext) -> bool {
         self.assertEqual(calls["real"], {"JS_NewPlainObject"})
         self.assertNotIn("JS_NewPlainObject", calls)
 
+    def test_call_path_selects_the_bindgen_source(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "proxy.rs"), "w", encoding="utf-8") as handle:
+                handle.write(
+                    "fn a() { glue::NewProxyObject(cx) }\n"
+                    "fn b() { jsapi::NewProxyObject(cx) }\n"
+                    "fn c() { wrappers2::NewProxyObject(cx) }\n"
+                    "fn d() { NewProxyObject(cx) }\n"
+                )
+            _calls, deps = scope_manifest.scan_mozjs(
+                [root], {"NewProxyObject"}, lambda text: text, {"NewProxyObject": {"glue"}}
+            )
+
+        self.assertEqual(deps["a"], {("NewProxyObject", "gluebindings")})
+        self.assertEqual(deps["b"], {("NewProxyObject", "jsapi")})
+        self.assertEqual(deps["c"], {("NewProxyObject", "gluebindings")})
+        self.assertEqual(deps["d"], {("NewProxyObject", None)})
+
+
+class OverloadTest(unittest.TestCase):
+    """`NewProxyObject` is a todo stub in `jsapi` and implemented in `glue`; a use must say which."""
+
+    SNAPSHOT = """
+[manifest]
+mozjs_version = "test"
+
+[[api]]
+name = "NewProxyObject"
+arity = 5
+source = "jsapi"
+status = "todo"
+signature = "() -> ()"
+reason = "qjs_todo!"
+
+[[api]]
+name = "NewProxyObject"
+arity = 6
+source = "gluebindings"
+status = "implemented"
+signature = "() -> ()"
+"""
+
+    def summarize(self, servo_source):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            files = {
+                "servo/components/script/Cargo.toml": "",
+                "servo/components/script/lib.rs": servo_source,
+                "mozjs/src/rust.rs": (
+                    "pub mod wrappers2 {\n"
+                    "    wrap!(glue: pub fn NewProxyObject(cx: &mut JSContext, a: u8, b: u8, "
+                    "c: u8, d: u8, e: bool) -> *mut JSObject);\n"
+                    "}\n"
+                ),
+                "snapshot.toml": self.SNAPSHOT,
+                "reviewed.toml": "",
+            }
+            for name, body in files.items():
+                path = os.path.join(root, name)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write(body)
+            mozjs = os.path.join(root, "mozjs", "src")
+            return scope_manifest.summarize(
+                os.path.join(root, "servo"),
+                os.path.join(root, "snapshot.toml"),
+                mozjs,
+                mozjs,
+                os.path.join(root, "reviewed.toml"),
+            )
+
+    def test_wrappers2_use_resolves_to_the_glue_overload(self):
+        result = self.summarize(
+            "use js::rust::wrappers2::NewProxyObject;\n"
+            "fn f() { NewProxyObject(cx, a, b, c, d, false); }\n"
+        )
+
+        self.assertEqual(result["used"], {("NewProxyObject", 6, "gluebindings")})
+        rendered = scope_manifest.render_scope(result)
+        self.assertIn('arity = 6\nsource = "gluebindings"\nstatus = "implemented"', rendered)
+
+    def test_jsapi_use_resolves_to_the_jsapi_overload(self):
+        result = self.summarize("fn f() { js::jsapi::NewProxyObject(cx, a, b, c, d); }\n")
+
+        self.assertEqual(result["used"], {("NewProxyObject", 5, "jsapi")})
+
+    def test_use_that_does_not_name_a_source_fails(self):
+        with self.assertRaisesRegex(SystemExit, "NewProxyObject at components/script/lib.rs:1"):
+            self.summarize("fn f() { js::rust::NewProxyObject(cx, a, b, c, d, false); }\n")
 
 
 if __name__ == "__main__":

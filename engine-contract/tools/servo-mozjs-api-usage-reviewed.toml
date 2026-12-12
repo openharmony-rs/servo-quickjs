@@ -5,6 +5,7 @@
 # bindings, or callback registrations rather than a direct `js::` call, so scan_scope.py
 # deliberately skips them. Each entry still has a contract case; `scope_manifest.py` merges
 # this review list into servo-mozjs-api-usage.toml so coverage and usage checks stay in sync.
+# An entry whose name exists in both jsapi and glue also gives the `source` (and `arity`) used.
 
 [[entry]]
 name = "AppendToEnvironmentChain"

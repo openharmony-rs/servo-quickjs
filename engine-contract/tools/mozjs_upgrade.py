@@ -195,13 +195,16 @@ def report(args):
     changes = load_table(
         os.path.join(args.out_dir, "mozjs-api-changes.toml"), "change"
     )
+    def key(entry):
+        return (entry["name"], entry["arity"], entry["source"])
+
     usage = {
-        entry["name"]: entry
+        key(entry)
         for entry in load_table(os.path.join(CONTRACT_DIR, "servo-mozjs-api-usage.toml"), "entry")
     }
 
-    used = [change for change in changes if change["name"] in usage]
-    unused = [change for change in changes if change["name"] not in usage]
+    used = [change for change in changes if key(change) in usage]
+    unused = [change for change in changes if key(change) not in usage]
     print()
     if not changes:
         print("interface surface: no changes; no cases are affected")
