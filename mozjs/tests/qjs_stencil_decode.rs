@@ -2,22 +2,25 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! QuickJS shim: decoding real `JS_WriteObject` bytecode back into stencils.
+//! QuickJS shim: decoding encoded stencils with the JSAPI `DecodeStencil`, and reading the
+//! `JS_WriteObject` bytecode they hold.
 
-use std::ffi::{c_void, CString};
+use std::ffi::{c_char, c_void, CString};
 use std::ptr;
 use std::sync::OnceLock;
 
 use mozjs::context::JSContext;
+use mozjs::glue::{EncodeStencil_C, FreeTranscodeBuffer, SetBuildId};
 use mozjs::jsapi::{self, JSScript, OnNewGlobalHookOption, Value};
 use mozjs::jsval::UndefinedValue;
 use mozjs::rust::wrappers2::{
-    DecodeStencil, GetModuleScript, InstantiateGlobalStencil, InstantiateModuleStencil,
-    JS_ExecuteScript,
+    CompileGlobalScriptToStencil, CompileModuleScriptToStencil, DecodeStencil, GetModuleScript,
+    InstantiateGlobalStencil, InstantiateModuleStencil, JS_ExecuteScript,
 };
 use mozjs::rust::{
-    CompileOptionsWrapper, HandleObject as SafeHandleObject, JSEngine, JSEngineHandle,
-    OwningCompileOptionsWrapper, RealmOptions, Runtime, SIMPLE_GLOBAL_CLASS,
+    transform_str_to_source_text, CompileOptionsWrapper, HandleObject as SafeHandleObject,
+    JSEngine, JSEngineHandle, OwningCompileOptionsWrapper, RealmOptions, Runtime,
+    SIMPLE_GLOBAL_CLASS,
 };
 use mozjs::{qjs, rooted};
 
@@ -94,6 +97,33 @@ enum Kind {
     Module,
 }
 
+unsafe extern "C" fn build_id(build_id: *mut jsapi::BuildIdCharVector) -> bool {
+    SetBuildId(build_id, c"decode-test".as_ptr() as *const c_char, 11)
+}
+
+/// Compiles `source` to a stencil and encodes it, as `EncodeStencil_C` does for a cache.
+unsafe fn encoded(cx: &mut JSContext, source: &str, kind: Kind) -> Vec<u8> {
+    jsapi::SetProcessBuildIdOp(Some(build_id));
+    let options = CompileOptionsWrapper::new(cx, c"encoded.js".to_owned(), 1);
+    let mut text = transform_str_to_source_text(source);
+    let stencil = match kind {
+        Kind::Script => CompileGlobalScriptToStencil(cx, options.ptr, &mut text),
+        Kind::Module => CompileModuleScriptToStencil(cx, options.ptr, &mut text),
+    }
+    .mRawPtr;
+    assert!(!stencil.is_null());
+    let mut data = ptr::null_mut();
+    let mut len = 0;
+    assert_eq!(
+        EncodeStencil_C(cx.raw_cx(), stencil, &mut data, &mut len),
+        jsapi::TranscodeResult::Ok
+    );
+    let bytes = std::slice::from_raw_parts(data, len).to_vec();
+    FreeTranscodeBuffer(data, len);
+    jsapi::StencilRelease(stencil);
+    bytes
+}
+
 unsafe fn decode(cx: &mut JSContext, bytes: &mut [u8]) -> *mut jsapi::Stencil {
     let options: jsapi::ReadOnlyDecodeOptions = std::mem::zeroed();
     let range = jsapi::TranscodeRange {
@@ -119,7 +149,7 @@ unsafe fn decode(cx: &mut JSContext, bytes: &mut [u8]) -> *mut jsapi::Stencil {
 #[test]
 fn decodes_a_script_stencil_and_runs_it() {
     with_global(|cx, _| unsafe {
-        let mut bytes = bytecode("6 * 7", Kind::Script);
+        let mut bytes = encoded(cx, "6 * 7", Kind::Script);
         let stencil = decode(cx, &mut bytes);
         let options = CompileOptionsWrapper::new(cx, c"decoded.js".to_owned(), 1);
         let fc = mozjs::offthread::FrontendContext::new();
@@ -135,7 +165,7 @@ fn decodes_a_script_stencil_and_runs_it() {
 #[test]
 fn decodes_a_module_stencil() {
     with_global(|cx, _| unsafe {
-        let mut bytes = bytecode("export const answer = 42;", Kind::Module);
+        let mut bytes = encoded(cx, "export const answer = 42;", Kind::Module);
         let stencil = decode(cx, &mut bytes);
         let options = CompileOptionsWrapper::new(cx, c"decoded-module.js".to_owned(), 1);
         let fc = mozjs::offthread::FrontendContext::new();

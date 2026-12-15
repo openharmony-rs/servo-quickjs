@@ -168,16 +168,25 @@ The cost is memory: values stay alive until the end of the task. A build with `Q
   `import.meta` and module privates survive the round trip; instantiating a stencil with the entry
   point of the other kind throws a TypeError. A compilation with a `JSContext` that fails throws
   in it at once the error that `ConvertFrontendErrorsToRuntimeErrors` would.
-- `DecodeStencil` and `DecodeStencil1` decode the bytes that this build's `JS_WriteObject` wrote
-  for a script or a module and copy them, so the stencil does not borrow the caller's buffer. A
-  temporary QuickJS runtime reads the bytes with `JS_ReadObject` to tell a script from a module;
-  when `JS_ReadObject` rejects them or they hold neither, they return `Failure_BadDecode` and
-  leave `stencilOut` null. Other input is not checked: QuickJS's bytecode reader verifies neither
-  opcodes, operands nor jump targets, so damaged bytes or the bytecode of another build are not
-  always rejected, and can crash the process or run differently. A decoded stencil has no source
-  text. With an active debugger it is read from bytecode and reported to the debugger under the
-  file name of its bytecode and as starting where its first instruction is, with no source text,
-  so it has QuickJS's positions rather than SpiderMonkey's source positions and sourceURL.
+- servo-ohos's mozjs glue for bytecode caches (`EncodeStencil_C`, `DecodeStencil_C`, their
+  frontend context forms and `FreeTranscodeBuffer`) and the JSAPI `DecodeStencil` and
+  `DecodeStencil1` use one format (`engine/stencil.rs`): a header with the kind, muted errors and
+  the build id, the bytecode that `JS_WriteObject` wrote, and the source debuggers are told about,
+  if the stencil has it. As in SpiderMonkey, the build id is the one of `SetProcessBuildIdOp`
+  followed by the pointer size and byte order, a different one returns `Failure_BadBuildId`, an op
+  that fails returns `Throw`, and muted errors and the URL come from the encoding, not the decode
+  options. Without an op, which SpiderMonkey requires, encoding and decoding return `Throw` too.
+  Damaged headers, truncated data and trailing bytes return `Failure_BadDecode`, and the
+  stencil copies the bytes, so it never borrows the caller's buffer. The bytecode itself is not
+  checked, and unlike SpiderMonkey's the encoding has no hash of its content: QuickJS's bytecode
+  reader checks its version but verifies neither opcodes, operands nor jump targets, so bytes
+  changed after encoding can crash the process or run differently when instantiated. The
+  embedder must only decode what it encoded, as servo-ohos's cache, which checks a hash of every
+  entry, does. A stencil decoded with its source is like a compiled one for debuggers. One without
+  source, which only a build without the debugger encodes, is read from bytecode with an active
+  debugger and reported under the file name of its bytecode and as starting where its first
+  instruction is, with no source text, so it has QuickJS's positions rather than SpiderMonkey's
+  source positions and sourceURL. `IsStencilCacheable` is always true.
 - QuickJS compiles every function eagerly, so `StartCollectingDelazifications`,
   `StartCollectingDelazifications1`, `FinishCollectingDelazifications`,
   `FinishCollectingDelazifications1` and `AbortCollectingDelazifications` (both forms) only model

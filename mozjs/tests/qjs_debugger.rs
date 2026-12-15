@@ -7,20 +7,22 @@
 
 #![cfg(feature = "debugger")]
 
-use std::ffi::{c_void, CStr, CString};
+use std::ffi::CStr;
 use std::ptr::{self, NonNull};
 use std::sync::{Arc, OnceLock};
 
 use mozjs::context::{JSContext, RawJSContext};
 use mozjs::conversions::jsstr_to_string;
-use mozjs::glue::{CreateWrapperProxyHandler, GetWindowProxyClass, NewWindowProxy, ProxyTraps};
-use mozjs::jsapi::CompileModuleScriptToStencil2;
+use mozjs::glue::{
+    CreateWrapperProxyHandler, EncodeStencil_C, FreeTranscodeBuffer, GetWindowProxyClass,
+    NewWindowProxy, ProxyTraps, SetBuildId,
+};
 use mozjs::jsapi::{
     self, GCReason, JSObject, OnNewGlobalHookOption, SetWindowProxy, SetWindowProxyClass, Value,
 };
+use mozjs::jsapi::{CompileModuleScriptToStencil, CompileModuleScriptToStencil2};
 use mozjs::jsval::{JSVal, ObjectValue, UndefinedValue};
 use mozjs::offthread::{compile_to_stencil_offthread, FrontendContext};
-use mozjs::qjs;
 use mozjs::realm::AutoRealm;
 use mozjs::rooted;
 use mozjs::rust::wrappers2::{
@@ -669,34 +671,47 @@ fn new_scripts_of_other_compile_paths() {
     });
 }
 
-/// Compiles `source` to the bytecode that `JS_WriteObject` writes for a script or a module.
-unsafe fn bytecode(source: &str, module: bool) -> Vec<u8> {
-    let rt = qjs::JS_NewRuntime();
-    assert!(!rt.is_null());
-    let ctx = qjs::JS_NewContext(rt);
-    assert!(!ctx.is_null());
-    let source = CString::new(source).unwrap();
-    let flags = if module {
-        qjs::JS_EVAL_TYPE_MODULE | qjs::JS_EVAL_FLAG_COMPILE_ONLY | qjs::JS_EVAL_FLAG_NO_RESOLVE
+unsafe extern "C" fn build_id(build_id: *mut jsapi::BuildIdCharVector) -> bool {
+    SetBuildId(build_id, c"debugger-test".as_ptr(), 13)
+}
+
+/// Compiles `source` in a file `url` to a stencil and encodes it as a cache does
+/// (`EncodeStencil_C`), with the source debuggers are told about or, without `keep_source`, with
+/// the bytecode alone.
+unsafe fn encoded(
+    cx: &mut JSContext,
+    source: &str,
+    module: bool,
+    url: &CStr,
+    keep_source: bool,
+) -> Vec<u8> {
+    jsapi::SetProcessBuildIdOp(Some(build_id));
+    let options = CompileOptionsWrapper::new(cx, url.to_owned(), 1);
+    let mut text = transform_str_to_source_text(source);
+    let stencil = if module {
+        CompileModuleScriptToStencil(cx.raw_cx(), options.ptr, &mut text)
     } else {
-        qjs::JS_EVAL_TYPE_GLOBAL | qjs::JS_EVAL_FLAG_COMPILE_ONLY
-    } as i32;
-    let compiled = qjs::JS_Eval(
-        ctx,
-        source.as_ptr(),
-        source.as_bytes().len(),
-        c"stencil.js".as_ptr(),
-        flags,
-    );
-    assert_eq!(qjs::JS_IsException(compiled), 0);
+        jsapi::CompileGlobalScriptToStencil(cx.raw_cx(), options.ptr, &mut text)
+    }
+    .mRawPtr;
+    assert!(!stencil.is_null());
+    let mut data = ptr::null_mut();
     let mut len = 0;
-    let buffer = qjs::JS_WriteObject(ctx, &mut len, compiled, qjs::JS_WRITE_OBJ_BYTECODE as i32);
-    qjs::JS_FreeValue(ctx, compiled);
-    assert!(!buffer.is_null());
-    let bytes = std::slice::from_raw_parts(buffer, len).to_vec();
-    qjs::js_free(ctx, buffer as *mut c_void);
-    qjs::JS_FreeContext(ctx);
-    qjs::JS_FreeRuntime(rt);
+    assert_eq!(
+        EncodeStencil_C(cx.raw_cx(), stencil, &mut data, &mut len),
+        jsapi::TranscodeResult::Ok
+    );
+    let mut bytes = std::slice::from_raw_parts(data, len).to_vec();
+    FreeTranscodeBuffer(data, len);
+    jsapi::StencilRelease(stencil);
+    if !keep_source {
+        // The header (magic, version, kind, flags), the build id and the bytecode, each with
+        // its length, then the source, whose flag is 2.
+        let length = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        let bytecode = 8 + 4 + length(8);
+        bytes.truncate(bytecode + 4 + length(bytecode));
+        bytes[7] &= !2;
+    }
     bytes
 }
 
@@ -743,7 +758,7 @@ fn decoded_stencils_are_reported_to_the_debugger() {
             let instantiate_options = (&owning).into();
 
             // A script decoded from bytecode, then run.
-            let mut bytes = bytecode("globalThis.scriptRan = 1;", false);
+            let mut bytes = encoded(cx, "globalThis.scriptRan = 1;", false, c"stencil.js", false);
             let stencil = decode(cx, &mut bytes);
             let script =
                 InstantiateGlobalStencil(cx, &instantiate_options, stencil, ptr::null_mut());
@@ -754,7 +769,13 @@ fn decoded_stencils_are_reported_to_the_debugger() {
             assert!(JS_ExecuteScript(cx, script.handle(), rval.handle_mut()));
 
             // A module decoded from bytecode, then linked and evaluated.
-            let mut bytes = bytecode("globalThis.moduleRan = 1; export const decoded = 1;", true);
+            let mut bytes = encoded(
+                cx,
+                "globalThis.moduleRan = 1; export const decoded = 1;",
+                true,
+                c"stencil.js",
+                false,
+            );
             let stencil = decode(cx, &mut bytes);
             let module =
                 InstantiateModuleStencil(cx, &instantiate_options, stencil, ptr::null_mut());
@@ -766,7 +787,13 @@ fn decoded_stencils_are_reported_to_the_debugger() {
             assert!(ModuleEvaluate(cx, module.handle(), promise.handle_mut()));
 
             // A script whose bytecode starts at a later line, decoded, then run.
-            let mut bytes = bytecode("\n\n\n\nglobalThis.scriptRanLater = 1;", false);
+            let mut bytes = encoded(
+                cx,
+                "\n\n\n\nglobalThis.scriptRanLater = 1;",
+                false,
+                c"stencil.js",
+                false,
+            );
             let stencil = decode(cx, &mut bytes);
             let script =
                 InstantiateGlobalStencil(cx, &instantiate_options, stencil, ptr::null_mut());
@@ -777,9 +804,29 @@ fn decoded_stencils_are_reported_to_the_debugger() {
             assert!(JS_ExecuteScript(cx, script.handle(), rval.handle_mut()));
 
             // A script whose first statement is on its first line, decoded, then run.
-            let mut bytes = bytecode(
+            let mut bytes = encoded(
+                cx,
                 "globalThis.scriptRanFirst = 1;\nglobalThis.scriptRanSecond = 2;",
                 false,
+                c"stencil.js",
+                false,
+            );
+            let stencil = decode(cx, &mut bytes);
+            let script =
+                InstantiateGlobalStencil(cx, &instantiate_options, stencil, ptr::null_mut());
+            assert!(!script.is_null());
+            jsapi::StencilRelease(stencil);
+            rooted!(&in(cx) let script = script);
+            rooted!(&in(cx) let mut rval = UndefinedValue());
+            assert!(JS_ExecuteScript(cx, script.handle(), rval.handle_mut()));
+
+            // A script decoded with its source, as `EncodeStencil_C` encodes it, then run.
+            let mut bytes = encoded(
+                cx,
+                "\n// two lines\nglobalThis.scriptRanWithSource = 1;",
+                false,
+                c"https://example.com/with-source.js",
+                true,
             );
             let stencil = decode(cx, &mut bytes);
             let script =
@@ -794,7 +841,7 @@ fn decoded_stencils_are_reported_to_the_debugger() {
             cx,
             global,
             "
-            assertEq(scripts.length, 4, 'the decoded scripts and the decoded module');
+            assertEq(scripts.length, 5, 'the decoded scripts and the decoded module');
             assertEq(scripts[0].isModule, false, 'the script');
             assertEq(scripts[0].isFunction, false, 'the script is not a function');
             assertEq(scripts[1].isModule, true, 'the module');
@@ -810,6 +857,9 @@ fn decoded_stencils_are_reported_to_the_debugger() {
             assertEq(scripts[3].source.startLine, 1, 'and starts at its first line, where its first statement is');
             const lines = scripts[3].getPossibleBreakpoints().map(p => p.lineNumber);
             assertEq(lines.includes(1) && lines.includes(2), true, 'and both its lines have positions');
+            assertEq(scripts[4].source.text, '\\n// two lines\\nglobalThis.scriptRanWithSource = 1;', 'a stencil decoded with its source has it');
+            assertEq(scripts[4].source.url, 'https://example.com/with-source.js', 'and the URL it was compiled with');
+            assertEq(scripts[4].getPossibleBreakpoints().map(p => p.lineNumber).join(), '3,3', 'and the positions of its source');
             assertEq(frames.filter(([s]) => s === scripts[0]).map(([, type]) => type).join(), 'global', 'the frame of the script has its script');
             const moduleFrames = frames.filter(([s]) => s === scripts[1]).map(([, type]) => type);
             assertEq(moduleFrames.length > 0 && moduleFrames.every(type => type === 'module'), true, 'the frames of the module have its script');
@@ -820,6 +870,7 @@ fn decoded_stencils_are_reported_to_the_debugger() {
             assertEq(g.executeInGlobal('moduleRan').return, 1, 'the decoded module ran');
             assertEq(g.executeInGlobal('scriptRanLater').return, 1, 'the decoded script of a later line ran');
             assertEq(g.executeInGlobal('scriptRanSecond').return, 2, 'the decoded script of two lines ran');
+            assertEq(g.executeInGlobal('scriptRanWithSource').return, 1, 'the decoded script with its source ran');
             ",
         );
     });

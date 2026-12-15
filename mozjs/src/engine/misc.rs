@@ -481,19 +481,6 @@ pub(crate) unsafe fn JS_SetFutexCanWait(cx: *mut root::JSContext) {
     let _ = cx;
 }
 
-pub(crate) unsafe fn SetProcessBuildIdOp(buildIdOp: root::JS::BuildIdOp) {
-    let _ = buildIdOp;
-}
-
-pub(crate) unsafe fn SetBuildId(
-    buildId: *mut root::JS::BuildIdCharVector,
-    chars: *const c_char,
-    len: usize,
-) -> bool {
-    let _ = (buildId, chars, len);
-    true
-}
-
 pub(crate) unsafe fn InitConsumeStreamCallback(
     cx: *mut root::JSContext,
     consume: root::JS::ConsumeStreamCallback,

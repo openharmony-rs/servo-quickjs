@@ -15,6 +15,7 @@
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::ptr;
 use std::sync::atomic::{fence, AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 use servo_quickjs as q;
 
@@ -37,8 +38,8 @@ struct Stencil {
     bytecode: Box<[u8]>,
     kind: StencilKind,
     muted_errors: bool,
-    /// What debuggers are told about the script when it is instantiated. A decoded stencil has
-    /// no source text, so it is instantiated directly from bytecode.
+    /// What debuggers are told about the script when it is instantiated. A stencil decoded
+    /// without it is instantiated directly from bytecode.
     #[cfg(qjs_debugger)]
     source: Option<ScriptSource>,
 }
@@ -442,16 +443,333 @@ unsafe fn to_string(ctx: *mut q::JSContext, value: q::JSValue) -> Option<String>
     Some(string)
 }
 
-/// What `DecodeStencil` decodes: the bytes that this build's `JS_WriteObject` wrote for a script
-/// or a module. The bytes are taken as they are; the kind is read from the root tag.
+/// The format of an encoded stencil, as `EncodeStencil_C` writes it. Integers are
+/// little-endian.
+///
+/// - `MAGIC`, the format version (u16), the kind (u8: 0 for a global script, 1 for a module) and
+///   the flags (u8, `FLAG_*`);
+/// - the transcoding build id (u32 length, then its bytes);
+/// - the bytecode that `JS_WriteObject` wrote (u32 length, then its bytes);
+/// - with `FLAG_SOURCE`, what debuggers are told about the script: its line number (u32), its URL
+///   (u32 length, then its bytes) and its source text (u32 length, then its bytes).
+///
+/// QuickJS's bytecode reader checks its bytecode version, but neither opcodes, operands nor jump
+/// targets, so the build id is what ties the bytecode to this build. Unlike SpiderMonkey's, the
+/// encoding has no hash of its content: bytes that were changed after encoding are not detected
+/// and can crash the process when instantiated.
+const MAGIC: [u8; 4] = *b"QJSs";
+const FORMAT_VERSION: u16 = 1;
+/// Errors are muted, as for a cross-origin script: SpiderMonkey keeps the flag with the source in
+/// the encoded stencil, not in the decode options.
+const FLAG_MUTED_ERRORS: u8 = 1 << 0;
+const FLAG_SOURCE: u8 = 1 << 1;
+
+static BUILD_ID_OP: Mutex<root::JS::BuildIdOp> = Mutex::new(None);
+
+pub(crate) unsafe fn SetProcessBuildIdOp(buildIdOp: root::JS::BuildIdOp) {
+    *BUILD_ID_OP.lock().unwrap_or_else(|e| e.into_inner()) = buildIdOp;
+}
+
+/// A `JS::BuildIdCharVector*` points to a `Vec<u8>` of the shim's, which only the build id op
+/// gets, to pass to `SetBuildId`.
+pub(crate) unsafe fn SetBuildId(
+    buildId: *mut root::JS::BuildIdCharVector,
+    chars: *const c_char,
+    len: usize,
+) -> bool {
+    let id = &mut *(buildId as *mut Vec<u8>);
+    id.clear();
+    if len > 0 {
+        id.extend_from_slice(std::slice::from_raw_parts(chars as *const u8, len));
+    }
+    true
+}
+
+/// The build id of encoded stencils, as SpiderMonkey's `GetScriptTranscodingBuildId`: the process
+/// build id, then `-`, the pointer size and the byte order. None without a build id op, or if it
+/// fails.
+unsafe fn transcoding_build_id() -> Option<Vec<u8>> {
+    let op = (*BUILD_ID_OP.lock().unwrap_or_else(|e| e.into_inner()))?;
+    let mut id = Vec::new();
+    if !op(&mut id as *mut Vec<u8> as *mut root::JS::BuildIdCharVector) {
+        return None;
+    }
+    id.push(b'-');
+    id.push(if cfg!(target_pointer_width = "32") {
+        b'4'
+    } else {
+        b'8'
+    });
+    id.push(if cfg!(target_endian = "little") {
+        b'l'
+    } else {
+        b'b'
+    });
+    Some(id)
+}
+
+/// Appends `bytes` with their length, or fails if they are too long for the format.
+fn push_bytes(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), root::JS::TranscodeResult> {
+    let len = u32::try_from(bytes.len()).map_err(|_| root::JS::TranscodeResult::Failure)?;
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(bytes);
+    Ok(())
+}
+
+/// Encodes `stencil`; `Throw` without a build id.
+unsafe fn encode(stencil: &Stencil) -> Result<Box<[u8]>, root::JS::TranscodeResult> {
+    let build_id = transcoding_build_id().ok_or(root::JS::TranscodeResult::Throw)?;
+    #[cfg(qjs_debugger)]
+    let source = stencil.source.as_ref();
+    #[cfg(not(qjs_debugger))]
+    let source: Option<&()> = None;
+    let mut flags = 0;
+    if stencil.muted_errors {
+        flags |= FLAG_MUTED_ERRORS;
+    }
+    if source.is_some() {
+        flags |= FLAG_SOURCE;
+    }
+    let mut out = Vec::with_capacity(32 + build_id.len() + stencil.bytecode.len());
+    out.extend_from_slice(&MAGIC);
+    out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+    out.push(match stencil.kind {
+        StencilKind::GlobalScript => 0,
+        StencilKind::Module => 1,
+    });
+    out.push(flags);
+    push_bytes(&mut out, &build_id)?;
+    push_bytes(&mut out, &stencil.bytecode)?;
+    #[cfg(qjs_debugger)]
+    if let Some(source) = source {
+        out.extend_from_slice(&source.lineno.to_le_bytes());
+        push_bytes(&mut out, source.url.to_bytes())?;
+        push_bytes(&mut out, &source.text)?;
+    }
+    Ok(out.into_boxed_slice())
+}
+
+/// Reads an encoded stencil from the front.
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, len: usize) -> Option<&'a [u8]> {
+        if self.0.len() < len {
+            return None;
+        }
+        let (taken, rest) = self.0.split_at(len);
+        self.0 = rest;
+        Some(taken)
+    }
+
+    fn u8(&mut self) -> Option<u8> {
+        self.take(1).map(|b| b[0])
+    }
+
+    fn u16(&mut self) -> Option<u16> {
+        self.take(2).map(|b| u16::from_le_bytes([b[0], b[1]]))
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        self.take(4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn bytes(&mut self) -> Option<&'a [u8]> {
+        let len = self.u32()?;
+        self.take(len as usize)
+    }
+}
+
+/// Decodes what `encode` wrote, copying it. `introduction_type` is the decode options'.
+#[cfg_attr(not(qjs_debugger), allow(unused_variables))]
+unsafe fn decode(
+    bytes: &[u8],
+    introduction_type: *const c_char,
+) -> Result<Stencil, root::JS::TranscodeResult> {
+    use root::JS::TranscodeResult::{Failure_BadBuildId, Failure_BadDecode, Throw};
+    let mut reader = Reader(bytes);
+    if reader.take(MAGIC.len()) != Some(&MAGIC[..]) || reader.u16() != Some(FORMAT_VERSION) {
+        return Err(Failure_BadDecode);
+    }
+    let kind = match reader.u8() {
+        Some(0) => StencilKind::GlobalScript,
+        Some(1) => StencilKind::Module,
+        _ => return Err(Failure_BadDecode),
+    };
+    let flags = reader.u8().ok_or(Failure_BadDecode)?;
+    if flags & !(FLAG_MUTED_ERRORS | FLAG_SOURCE) != 0 {
+        return Err(Failure_BadDecode);
+    }
+    let build_id = reader.bytes().ok_or(Failure_BadDecode)?;
+    if build_id != transcoding_build_id().ok_or(Throw)? {
+        return Err(Failure_BadBuildId);
+    }
+    let bytecode = reader.bytes().ok_or(Failure_BadDecode)?;
+    let source = if flags & FLAG_SOURCE != 0 {
+        let lineno = reader.u32().ok_or(Failure_BadDecode)?;
+        let url = reader.bytes().ok_or(Failure_BadDecode)?;
+        let text = reader.bytes().ok_or(Failure_BadDecode)?;
+        Some((lineno, url, text))
+    } else {
+        None
+    };
+    if !reader.0.is_empty() {
+        return Err(Failure_BadDecode);
+    }
+    Ok(Stencil {
+        refs: AtomicUsize::new(1),
+        bytecode: bytecode.into(),
+        kind,
+        muted_errors: flags & FLAG_MUTED_ERRORS != 0,
+        #[cfg(qjs_debugger)]
+        source: match source {
+            Some((lineno, url, text)) => Some(ScriptSource {
+                url: CString::new(url).map_err(|_| Failure_BadDecode)?,
+                lineno,
+                text: text.into(),
+                // Introduction types are static strings.
+                introduction_type: (!introduction_type.is_null())
+                    .then(|| CStr::from_ptr(introduction_type)),
+            }),
+            None => None,
+        },
+    })
+}
+
+/// Hands an encoding to the caller, who frees it with `FreeTranscodeBuffer`.
+unsafe fn take_encoding(
+    encoded: Result<Box<[u8]>, root::JS::TranscodeResult>,
+    out_data: *mut *mut u8,
+    out_len: *mut usize,
+) -> root::JS::TranscodeResult {
+    *out_data = ptr::null_mut();
+    *out_len = 0;
+    match encoded {
+        Ok(bytes) => {
+            *out_len = bytes.len();
+            *out_data = Box::into_raw(bytes) as *mut u8;
+            root::JS::TranscodeResult::Ok
+        }
+        Err(result) => result,
+    }
+}
+
+/// Decodes `len` bytes at `data` into `*out_stencil`, which is null on failure.
+unsafe fn decode_into(
+    data: *const u8,
+    len: usize,
+    introduction_type: *const c_char,
+    out_stencil: *mut *mut root::JS::Stencil,
+) -> root::JS::TranscodeResult {
+    if out_stencil.is_null() {
+        return root::JS::TranscodeResult::Failure_BadDecode;
+    }
+    *out_stencil = ptr::null_mut();
+    if data.is_null() && len > 0 {
+        return root::JS::TranscodeResult::Failure_BadDecode;
+    }
+    let bytes = if len == 0 {
+        &[][..]
+    } else {
+        std::slice::from_raw_parts(data, len)
+    };
+    match decode(bytes, introduction_type) {
+        Ok(stencil) => {
+            *out_stencil = Box::into_raw(Box::new(stencil)) as *mut root::JS::Stencil;
+            root::JS::TranscodeResult::Ok
+        }
+        Err(result) => result,
+    }
+}
+
+/// Throws in `cx` for a `Throw` result, which only a missing build id gives.
+unsafe fn throw_for(cx: *mut root::JSContext, result: root::JS::TranscodeResult) {
+    if result == root::JS::TranscodeResult::Throw && !cx.is_null() {
+        throw_error(
+            cx,
+            root::JSExnType::JSEXN_INTERNALERR,
+            c"no build id to transcode stencils with: call SetProcessBuildIdOp",
+        );
+    }
+}
+
+/// Encodes a stencil with its source, muted errors and the build id. On success, the caller frees
+/// `*out_data` with `FreeTranscodeBuffer`.
+pub(crate) unsafe fn EncodeStencil_C(
+    cx: *mut root::JSContext,
+    stencil: *mut root::JS::Stencil,
+    out_data: *mut *mut u8,
+    out_len: *mut usize,
+) -> root::JS::TranscodeResult {
+    let result = take_encoding(encode(&*(stencil as *const Stencil)), out_data, out_len);
+    throw_for(cx, result);
+    result
+}
+
+pub(crate) unsafe fn EncodeStencilOffThread_C(
+    fc: *mut root::JS::FrontendContext,
+    stencil: *mut root::JS::Stencil,
+    out_data: *mut *mut u8,
+    out_len: *mut usize,
+) -> root::JS::TranscodeResult {
+    let _ = fc;
+    take_encoding(encode(&*(stencil as *const Stencil)), out_data, out_len)
+}
+
+/// `len` must be the length `EncodeStencil_C` gave with `data`.
+pub(crate) unsafe fn FreeTranscodeBuffer(data: *mut u8, len: usize) {
+    if !data.is_null() {
+        drop(Box::from_raw(ptr::slice_from_raw_parts_mut(data, len)));
+    }
+}
+
+/// Decodes what `EncodeStencil_C` encoded. The stencil copies the bytes; its URL and muted errors
+/// come from them, as in SpiderMonkey, and only the introduction type from `options`.
+pub(crate) unsafe fn DecodeStencil_C(
+    cx: *mut root::JSContext,
+    options: *const root::JS::ReadOnlyCompileOptions,
+    data: *const u8,
+    len: usize,
+    out_stencil: *mut *mut root::JS::Stencil,
+) -> root::JS::TranscodeResult {
+    let result = decode_into(data, len, compile_introduction_type(options), out_stencil);
+    throw_for(cx, result);
+    result
+}
+
+pub(crate) unsafe fn DecodeStencilOffThread_C(
+    fc: *mut root::JS::FrontendContext,
+    options: *const root::JS::ReadOnlyCompileOptions,
+    data: *const u8,
+    len: usize,
+    out_stencil: *mut *mut root::JS::Stencil,
+) -> root::JS::TranscodeResult {
+    let _ = fc;
+    decode_into(data, len, compile_introduction_type(options), out_stencil)
+}
+
+unsafe fn compile_introduction_type(
+    options: *const root::JS::ReadOnlyCompileOptions,
+) -> *const c_char {
+    if options.is_null() {
+        ptr::null()
+    } else {
+        (*options)._base.introductionType
+    }
+}
+
+/// The JSAPI form of `DecodeStencil_C`, for a `TranscodeRange` of what `EncodeStencil_C`
+/// encoded. The stencil never borrows the range, whatever `borrowBuffer` says.
 pub(crate) unsafe fn DecodeStencil(
     cx: *mut root::JSContext,
     options: *const root::JS::ReadOnlyDecodeOptions,
     range: *const root::JS::TranscodeRange,
     stencilOut: *mut *mut root::JS::Stencil,
 ) -> root::JS::TranscodeResult {
-    let _ = (cx, options);
-    decode_stencil(range, stencilOut)
+    let result = decode_range(options, range, stencilOut);
+    throw_for(cx, result);
+    result
 }
 
 pub(crate) unsafe fn DecodeStencil1(
@@ -460,13 +778,12 @@ pub(crate) unsafe fn DecodeStencil1(
     range: *const root::JS::TranscodeRange,
     stencilOut: *mut *mut root::JS::Stencil,
 ) -> root::JS::TranscodeResult {
-    let _ = (fc, options);
-    decode_stencil(range, stencilOut)
+    let _ = fc;
+    decode_range(options, range, stencilOut)
 }
 
-/// Copies a QuickJS bytecode buffer. The copy means a stencil never depends on the caller's
-/// buffer, even when `ReadOnlyDecodeOptions::borrowBuffer` is set.
-unsafe fn decode_stencil(
+unsafe fn decode_range(
+    options: *const root::JS::ReadOnlyDecodeOptions,
     range: *const root::JS::TranscodeRange,
     stencilOut: *mut *mut root::JS::Stencil,
 ) -> root::JS::TranscodeResult {
@@ -486,62 +803,23 @@ unsafe fn decode_stencil(
         (false, false) if end >= start => end - start,
         (false, false) => return root::JS::TranscodeResult::Failure_BadDecode,
     };
-    let bytes = if len == 0 {
-        &[][..]
+    let introduction_type = if options.is_null() {
+        ptr::null()
     } else {
-        std::slice::from_raw_parts(range.mStart.mPtr as *const u8, len)
+        (*options).introductionType
     };
-    match decode_bytecode(bytes) {
-        Some(kind) => {
-            *stencilOut = Box::into_raw(Box::new(Stencil {
-                refs: AtomicUsize::new(1),
-                bytecode: bytes.into(),
-                kind,
-                muted_errors: false,
-                #[cfg(qjs_debugger)]
-                source: None,
-            })) as *mut root::JS::Stencil;
-            root::JS::TranscodeResult::Ok
-        }
-        None => root::JS::TranscodeResult::Failure_BadDecode,
-    }
+    decode_into(
+        range.mStart.mPtr as *const u8,
+        len,
+        introduction_type,
+        stencilOut,
+    )
 }
 
-/// Reads `bytes` in a temporary runtime to find out whether they hold a script or a module, and
-/// which. `JS_ReadObject` reports neither an exception nor the root tag without a runtime. It
-/// checks the version and the structure of what it reads, so it rejects bytecode of another
-/// bytecode version and some damaged bytes, but not opcodes, operands or jump targets: other
-/// input is not made safe by reading it.
-unsafe fn decode_bytecode(bytes: &[u8]) -> Option<StencilKind> {
-    let rt = q::JS_NewRuntime();
-    if rt.is_null() {
-        return None;
-    }
-    let ctx = q::JS_NewContext(rt);
-    let kind = if ctx.is_null() {
-        None
-    } else {
-        let value = q::JS_ReadObject(
-            ctx,
-            bytes.as_ptr(),
-            bytes.len(),
-            q::JS_READ_OBJ_BYTECODE as i32,
-        );
-        let kind = match value.tag() {
-            q::JS_TAG_FUNCTION_BYTECODE => Some(StencilKind::GlobalScript),
-            q::JS_TAG_MODULE => Some(StencilKind::Module),
-            _ => None,
-        };
-        if q::JS_IsException(value) != 0 {
-            q::JS_FreeValue(ctx, q::JS_GetException(ctx));
-        } else {
-            q::JS_FreeValue(ctx, value);
-        }
-        q::JS_FreeContext(ctx);
-        kind
-    };
-    q::JS_FreeRuntime(rt);
-    kind
+/// QuickJS stencils have no asm.js, which SpiderMonkey cannot encode.
+pub(crate) unsafe fn IsStencilCacheable(stencil: *mut root::JS::Stencil) -> bool {
+    let _ = stencil;
+    true
 }
 
 /// Ends the collection of `code`, the code of a script (`JS_TAG_FUNCTION_BYTECODE`) or a module
@@ -769,7 +1047,7 @@ unsafe fn instantiate_for_debuggers(cx: &Cx, stencil: &Stencil, flags: i32) -> *
         if q::JS_IsException(script) != 0 {
             return ptr::null_mut();
         }
-        // A decoded stencil has no source, so there is nothing to recompile; the debugger is
+        // A stencil decoded without source has nothing to recompile; the debugger is
         // still told about the script.
         if super::new_decoded_script(cx, script) < 0 {
             super::reinterrupt(cx, cx.qctx());
@@ -825,7 +1103,7 @@ unsafe fn instantiate_module_for_debuggers(
         if module.tag() == q::JS_TAG_EXCEPTION {
             return ptr::null_mut();
         }
-        // A decoded stencil has no source, so there is nothing to recompile; the debugger is
+        // A stencil decoded without source has nothing to recompile; the debugger is
         // still told about the module.
         let code = q::JS_GetModuleScript(cx.qctx(), module.ptr() as *mut q::JSModuleDef);
         if code.tag() == q::JS_TAG_FUNCTION_BYTECODE {
