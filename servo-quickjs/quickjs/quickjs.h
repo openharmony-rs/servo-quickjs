@@ -1221,6 +1221,17 @@ typedef void JSScriptPrivateFinalizer(JSRuntime *rt, JSValueConst val);
 void JS_SetScriptPrivateFinalizer(JSRuntime *rt, JSScriptPrivateFinalizer *finalizer);
 int JS_SetScriptPrivateValue(JSContext *ctx, JSValueConst script, JSValue val);
 JSValue JS_GetScriptPrivateValue(JSContext *ctx, JSValueConst script);
+/* Servo: the embedder's data of the [[ScriptOrModule]] record of a script's code
+   (JS_TAG_FUNCTION_BYTECODE) or of a JavaScript module (JS_TAG_MODULE), shared with
+   the functions, eval and Function code of the script or module (Q59). The setter
+   returns < 0 if 'script' has no record (C modules, other values), and replaces the
+   data without finalizing the old data. The finalizer is called with the data when
+   the record is freed, after the last code that uses it, also when the runtime is
+   freed. */
+typedef void JSScriptHostDataFinalizer(JSRuntime *rt, void *data);
+void JS_SetScriptHostDataFinalizer(JSRuntime *rt, JSScriptHostDataFinalizer *finalizer);
+int JS_SetScriptHostData(JSValueConst script, void *data);
+void *JS_GetScriptHostData(JSValueConst script);
 /* Servo: scripts as the host's referrers. JS_GetActiveScript() returns the code
    (JS_TAG_FUNCTION_BYTECODE) of the innermost scripted frame, or JS_UNDEFINED;
    JS_GetModuleScript() the code of a JavaScript module, or JS_UNDEFINED;

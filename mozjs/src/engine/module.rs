@@ -166,6 +166,11 @@ unsafe fn module_data<'a>(obj: *mut root::JSObject) -> Option<&'a ModuleData> {
     opaque_of::<ModuleData>(obj_val(obj), |ids| ids.module).as_ref()
 }
 
+/// The `JSModuleDef` of a module record.
+pub(crate) unsafe fn module_def_of(obj: *mut root::JSObject) -> Option<*mut q::JSModuleDef> {
+    module_data(obj).map(|data| data.module)
+}
+
 unsafe fn request_data<'a>(obj: *mut root::JSObject) -> Option<&'a RequestData> {
     opaque_of::<RequestData>(obj_val(obj), |ids| ids.request).as_ref()
 }

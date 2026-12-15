@@ -179,14 +179,18 @@ The cost is memory: values stay alive until the end of the task. A build with `Q
   file name of its bytecode and as starting where its first instruction is, with no source text,
   so it has QuickJS's positions rather than SpiderMonkey's source positions and sourceURL.
 - QuickJS compiles every function eagerly, so `StartCollectingDelazifications`,
-  `StartCollectingDelazifications1`, `FinishCollectingDelazifications` and
-  `FinishCollectingDelazifications1` only model SpiderMonkey's state machine. Start records the
-  caller's stencil, a second Start reports `AlreadyStarted`, and Finish returns that same stencil
-  with a transferred reference; Finish without Start throws a plain `Error`. No delazifications
-  are collected or added, and there is no asm.js support.
+  `StartCollectingDelazifications1`, `FinishCollectingDelazifications`,
+  `FinishCollectingDelazifications1` and `AbortCollectingDelazifications` (both forms) only model
+  SpiderMonkey's state machine, which keeps a reference to the stencil on the script's
+  `ScriptSourceObject` while it collects. Here it is the embedder data of the [[ScriptOrModule]]
+  record of the script's or module's code (patch Q59), so it goes away with the script: Start keeps
+  a reference to the caller's stencil, a second Start reports `AlreadyStarted`, Finish ends the
+  collection and hands that reference to the caller, and Abort ends it and releases the reference.
+  Finish without Start throws a plain `Error`. A script or module freed while collecting releases
+  the stencil. No delazifications are collected or added, and there is no asm.js support.
 - **Not implemented** (Servo does not call them): the `FrontendContext` forms of
-  `CompileGlobalScriptToStencil` (`CompileGlobalScriptToStencil2` and `...3`),
-  `AbortCollectingDelazifications`, and reading a frontend context's errors and warnings
+  `CompileGlobalScriptToStencil` (`CompileGlobalScriptToStencil2` and `...3`), and reading a
+  frontend context's errors and warnings
   (`GetFrontendErrorReport`, `HadFrontendOverRecursed`, `HadFrontendOutOfMemory`,
   `ClearFrontendErrors` and the warning accessors).
 
@@ -299,6 +303,7 @@ As SpiderMonkey does for web compatibility, formatted dates and times have U+002
 | Q56 | Add `JS_FreeRuntimeWithCallback` to sample memory after shutdown GC and after forced object cleanup. | small |
 | Q57 | `CONFIG_ROPE_STRESS` (the `rope-stress` feature): every concatenation of non-empty strings makes a rope, so that tests reach the embedder's handling of ropes. Off by default | small |
 | Q58 | `JS_ReadModule`: reads a module that `JS_WriteObject` wrote as bytecode, whose functions get a new [[ScriptOrModule]] record holding the module, with the muted-errors flag `JS_Eval` would give it, so that instantiating a module stencil keeps `import.meta`, module privates and debugger frame information. The module's code is top-level code to `JS_GetScriptInfo`, as compiled code is: the bytecode does not carry the flag. `JS_ReadObject` gives read functions no record | small |
+| Q59 | Embedder data of a [[ScriptOrModule]] record (`JS_SetScriptHostData`, `JS_GetScriptHostData`), given the code of a script or of a JavaScript module, and a runtime finalizer that gets it when the record is freed after the last code of the script or module (`JS_SetScriptHostDataFinalizer`), so that the embedder's state of a script, such as the stencil whose delazifications SpiderMonkey collects on its `ScriptSourceObject`, lives no longer than the script and is never taken for that of a later script at the same address | small |
 
 ## Not supported
 

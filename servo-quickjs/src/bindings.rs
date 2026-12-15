@@ -1767,6 +1767,21 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub fn JS_GetScriptPrivateValue(ctx: *mut JSContext, script: JSValue) -> JSValue;
 }
+pub type JSScriptHostDataFinalizer = ::std::option::Option<
+    unsafe extern "C" fn(rt: *mut JSRuntime, data: *mut ::std::os::raw::c_void),
+>;
+unsafe extern "C" {
+    pub fn JS_SetScriptHostDataFinalizer(rt: *mut JSRuntime, finalizer: JSScriptHostDataFinalizer);
+}
+unsafe extern "C" {
+    pub fn JS_SetScriptHostData(
+        script: JSValue,
+        data: *mut ::std::os::raw::c_void,
+    ) -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
+    pub fn JS_GetScriptHostData(script: JSValue) -> *mut ::std::os::raw::c_void;
+}
 unsafe extern "C" {
     pub fn JS_GetActiveScript(ctx: *mut JSContext) -> JSValue;
 }

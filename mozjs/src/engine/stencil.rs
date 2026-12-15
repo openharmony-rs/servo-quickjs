@@ -12,8 +12,6 @@
 //! `ConvertFrontendErrorsToRuntimeErrors` compiles it again in the caller's runtime, which throws
 //! the error a compilation there would have thrown.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::ptr;
 use std::sync::atomic::{fence, AtomicUsize, Ordering};
@@ -53,16 +51,13 @@ struct ScriptSource {
     introduction_type: Option<&'static CStr>,
 }
 
-/// The stencil whose delazifications a script or a module is collecting. QuickJS has no lazy
-/// compilation, so this relates the caller's stencil to the script without adding delazifications.
-struct DelazificationCollection {
+/// What SpiderMonkey keeps on the `ScriptSourceObject` of a script or module while delazifications
+/// are collected for it: the stencil it was instantiated from (one reference). QuickJS has no lazy
+/// compilation, so nothing is added to the stencil. It is the embedder data of the
+/// [[ScriptOrModule]] record of the code (patch Q59), the shim's only use of that data, and so
+/// goes away with the script if no Finish or Abort ends the collection first.
+struct Delazifications {
     stencil: *mut root::JS::Stencil,
-}
-
-thread_local! {
-    /// Keyed by the `JSScript` or module record whose source is collecting delazifications.
-    static DELAZIFICATIONS: RefCell<HashMap<usize, DelazificationCollection>> =
-        RefCell::new(HashMap::new());
 }
 
 /// What a `JS::FrontendContext*` points to.
@@ -549,55 +544,62 @@ unsafe fn decode_bytecode(bytes: &[u8]) -> Option<StencilKind> {
     kind
 }
 
-/// Relates `key` to `stencil`, as SM's ScriptSourceObject does while collecting delazifications.
-/// QuickJS eagerly compiles every function, so there are no delazifications to add; the state
-/// exists for the API contract that Finish returns the stencil Start was given.
+/// Ends the collection of `code`, the code of a script (`JS_TAG_FUNCTION_BYTECODE`) or a module
+/// (`JS_TAG_MODULE`), and returns its stencil with the record's reference, if it was collecting.
+unsafe fn take_delazifications(code: q::JSValue) -> Option<*mut root::JS::Stencil> {
+    let data = q::JS_GetScriptHostData(code) as *mut Delazifications;
+    if data.is_null() {
+        return None;
+    }
+    q::JS_SetScriptHostData(code, ptr::null_mut());
+    Some(Box::from_raw(data).stencil)
+}
+
+/// `JSScriptHostDataFinalizer`: releases the stencil of a script or module freed while collecting.
+/// Only Rust runs here, as the record can be freed during a GC.
+pub(crate) unsafe extern "C" fn release_delazifications(_rt: *mut q::JSRuntime, data: *mut c_void) {
+    let data = Box::from_raw(data as *mut Delazifications);
+    StencilRelease(data.stencil);
+}
+
 unsafe fn start_collecting(
-    key: usize,
+    code: q::JSValue,
     stencil: *mut root::JS::Stencil,
     result: *mut root::JS::CollectDelazificationsResult,
 ) {
-    if stencil.is_null() {
-        if !result.is_null() {
-            *result = root::JS::CollectDelazificationsResult::NotSupported;
-        }
-        return;
-    }
-    let already = DELAZIFICATIONS.with(|collections| {
-        let mut collections = collections.borrow_mut();
-        if collections.contains_key(&key) {
-            true
+    let outcome = if stencil.is_null() {
+        root::JS::CollectDelazificationsResult::NotSupported
+    } else if !q::JS_GetScriptHostData(code).is_null() {
+        root::JS::CollectDelazificationsResult::AlreadyStarted
+    } else {
+        let data = Box::into_raw(Box::new(Delazifications { stencil }));
+        if q::JS_SetScriptHostData(code, data as *mut c_void) < 0 {
+            drop(Box::from_raw(data));
+            root::JS::CollectDelazificationsResult::NotSupported
         } else {
             StencilAddRef(stencil);
-            collections.insert(key, DelazificationCollection { stencil });
-            false
-        }
-    });
-    if !result.is_null() {
-        *result = if already {
-            root::JS::CollectDelazificationsResult::AlreadyStarted
-        } else {
             root::JS::CollectDelazificationsResult::NewlyStarted
-        };
+        }
+    };
+    if !result.is_null() {
+        *result = outcome;
     }
 }
 
 unsafe fn finish_collecting(
     cx: *mut root::JSContext,
-    key: usize,
+    code: q::JSValue,
     stencilOut: *mut *mut root::JS::Stencil,
 ) -> bool {
     if !stencilOut.is_null() {
         *stencilOut = ptr::null_mut();
     }
-    let collection = DELAZIFICATIONS.with(|collections| collections.borrow_mut().remove(&key));
-    match collection {
-        Some(collection) => {
-            if !stencilOut.is_null() {
-                // Transfer the reference taken by Start.
-                *stencilOut = collection.stencil;
+    match take_delazifications(code) {
+        Some(stencil) => {
+            if stencilOut.is_null() {
+                StencilRelease(stencil);
             } else {
-                StencilRelease(collection.stencil);
+                *stencilOut = stencil;
             }
             true
         }
@@ -614,13 +616,31 @@ unsafe fn finish_collecting(
     }
 }
 
+unsafe fn abort_collecting(code: q::JSValue) {
+    if let Some(stencil) = take_delazifications(code) {
+        StencilRelease(stencil);
+    }
+}
+
+fn script_code(script: *mut root::JSScript) -> q::JSValue {
+    q::JSValue::mkptr(q::JS_TAG_FUNCTION_BYTECODE, script as *mut c_void)
+}
+
+/// The `JSModuleDef` of a module record, or `JS_UNDEFINED`, which has no [[ScriptOrModule]] record.
+unsafe fn module_code(module: *mut root::JSObject) -> q::JSValue {
+    match super::module::module_def_of(module) {
+        Some(m) => q::JSValue::mkptr(q::JS_TAG_MODULE, m as *mut c_void),
+        None => q::JS_UNDEFINED,
+    }
+}
+
 pub(crate) unsafe fn StartCollectingDelazifications(
     _cx: *mut root::JSContext,
     script: root::JS::Handle<*mut root::JSScript>,
     stencil: *mut root::JS::Stencil,
     result: *mut root::JS::CollectDelazificationsResult,
 ) -> bool {
-    start_collecting((*script.ptr) as usize, stencil, result);
+    start_collecting(script_code(*script.ptr), stencil, result);
     true
 }
 
@@ -630,7 +650,7 @@ pub(crate) unsafe fn StartCollectingDelazifications1(
     stencil: *mut root::JS::Stencil,
     result: *mut root::JS::CollectDelazificationsResult,
 ) -> bool {
-    start_collecting((*module.ptr) as usize, stencil, result);
+    start_collecting(module_code(*module.ptr), stencil, result);
     true
 }
 
@@ -639,7 +659,7 @@ pub(crate) unsafe fn FinishCollectingDelazifications(
     script: root::JS::Handle<*mut root::JSScript>,
     stencilOut: *mut *mut root::JS::Stencil,
 ) -> bool {
-    finish_collecting(cx, (*script.ptr) as usize, stencilOut)
+    finish_collecting(cx, script_code(*script.ptr), stencilOut)
 }
 
 pub(crate) unsafe fn FinishCollectingDelazifications1(
@@ -647,7 +667,18 @@ pub(crate) unsafe fn FinishCollectingDelazifications1(
     module: root::JS::Handle<*mut root::JSObject>,
     stencilOut: *mut *mut root::JS::Stencil,
 ) -> bool {
-    finish_collecting(cx, (*module.ptr) as usize, stencilOut)
+    finish_collecting(cx, module_code(*module.ptr), stencilOut)
+}
+
+/// Ends the collection and releases the stencil, as in SpiderMonkey.
+pub(crate) unsafe fn AbortCollectingDelazifications(script: *mut root::JSScript) {
+    if !script.is_null() {
+        abort_collecting(script_code(script));
+    }
+}
+
+pub(crate) unsafe fn AbortCollectingDelazifications1(module: *mut root::JSObject) {
+    abort_collecting(module_code(module));
 }
 
 pub(crate) unsafe fn PrepareForInstantiate(

@@ -453,6 +453,7 @@ struct JSRuntime {
     JSDynamicImportHook *dynamic_import_hook;
     void *dynamic_import_opaque;
     JSScriptPrivateFinalizer *script_private_finalizer;
+    JSScriptHostDataFinalizer *script_host_data_finalizer; /* Servo (Q59) */
     /* Servo: takes the FinalizationRegistry cleanup jobs (patch Q42) */
     JSFinalizationRegistryJobHook *finrec_job_hook;
     void *finrec_job_opaque;
@@ -810,6 +811,7 @@ typedef struct JSScriptOrModule {
     JSModuleDef *module; /* NULL for scripts; cleared when the module is freed */
     JSValue private_value; /* host-defined value of a script */
     BOOL muted_errors; /* JS_EVAL_FLAG_MUTED_ERRORS */
+    void *host_data; /* Servo: the embedder's data, freed with the record (Q59) */
 } JSScriptOrModule;
 
 typedef struct JSFunctionBytecode {
@@ -64302,6 +64304,7 @@ static JSScriptOrModule *js_new_script_or_module(JSContext *ctx, JSModuleDef *m)
     sm->module = m;
     sm->private_value = JS_UNDEFINED;
     sm->muted_errors = FALSE;
+    sm->host_data = NULL;
     return sm;
 }
 
@@ -64319,6 +64322,8 @@ static void js_free_script_or_module(JSRuntime *rt, JSScriptOrModule *sm)
     if (!JS_IsUndefined(sm->private_value) && rt->script_private_finalizer)
         rt->script_private_finalizer(rt, sm->private_value);
     JS_FreeValueRT(rt, sm->private_value);
+    if (sm->host_data && rt->script_host_data_finalizer)
+        rt->script_host_data_finalizer(rt, sm->host_data);
     js_free_rt(rt, sm);
 }
 
@@ -64374,6 +64379,42 @@ JSValue JS_GetScriptPrivateValue(JSContext *ctx, JSValueConst script)
     if (!sm || sm->module)
         return JS_UNDEFINED;
     return JS_DupValue(ctx, sm->private_value);
+}
+
+/* Servo: the embedder's data of the record of a script's code or of a module (Q59) */
+
+static JSScriptOrModule *js_script_or_module_record(JSValueConst script)
+{
+    switch (JS_VALUE_GET_TAG(script)) {
+    case JS_TAG_FUNCTION_BYTECODE:
+        return ((JSFunctionBytecode *)JS_VALUE_GET_PTR(script))->script_or_module;
+    case JS_TAG_MODULE:
+        return ((JSModuleDef *)JS_VALUE_GET_PTR(script))->script_or_module;
+    default:
+        return NULL;
+    }
+}
+
+void JS_SetScriptHostDataFinalizer(JSRuntime *rt, JSScriptHostDataFinalizer *finalizer)
+{
+    rt->script_host_data_finalizer = finalizer;
+}
+
+int JS_SetScriptHostData(JSValueConst script, void *data)
+{
+    JSScriptOrModule *sm = js_script_or_module_record(script);
+
+    if (!sm)
+        return -1;
+    sm->host_data = data;
+    return 0;
+}
+
+void *JS_GetScriptHostData(JSValueConst script)
+{
+    JSScriptOrModule *sm = js_script_or_module_record(script);
+
+    return sm ? sm->host_data : NULL;
 }
 
 /* Servo: scripts as the host's referrers */

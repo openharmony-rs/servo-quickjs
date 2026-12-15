@@ -37,6 +37,7 @@ pub(crate) unsafe fn JS_NewContext(
     }
     super::verify::install(rt);
     q::JS_SetContextFinalizer(rt, Some(super::context_finalized));
+    q::JS_SetScriptHostDataFinalizer(rt, Some(super::stencil::release_delazifications));
     let base_ctx = q::JS_NewContext(rt);
     let base_key_object = super::intrinsics::new_key_object(base_ctx);
     static NEXT_RUNTIME_ID: AtomicUsize = AtomicUsize::new(1);
