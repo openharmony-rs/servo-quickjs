@@ -51,3 +51,27 @@ reason = """WebAssembly streaming compilation. Servo only creates a StreamConsum
 (components/script/runtime/script_runtime.rs) in the consume_stream callback it registers with \
 InitConsumeStreamCallback, which the shim ignores; QuickJS has no WebAssembly."""
 unreachable_while = ["InitConsumeStreamCallback"]
+
+[[entry]]
+name = "AbortCollectingDelazifications"
+arity = 1
+source = "jsapi"
+reason = """JavaScript bytecode cache. Servo calls it only from \
+components/script/scripting/code_cache.rs, which QuickJS builds do not compile: with js-quickjs, \
+components/script/scripting/mod.rs builds code_cache_unsupported.rs in its place."""
+
+[[entry]]
+name = "AbortCollectingDelazifications1"
+arity = 1
+source = "jsapi"
+reason = """JavaScript bytecode cache. Servo calls it only from \
+components/script/scripting/code_cache.rs, which QuickJS builds do not compile: with js-quickjs, \
+components/script/scripting/mod.rs builds code_cache_unsupported.rs in its place."""
+
+[[entry]]
+name = "IsStencilCacheable"
+arity = 1
+source = "jsapi"
+reason = """JavaScript bytecode cache. Servo calls it only from \
+components/script/scripting/code_cache.rs, which QuickJS builds do not compile: with js-quickjs, \
+components/script/scripting/mod.rs builds code_cache_unsupported.rs in its place."""
