@@ -939,6 +939,43 @@ pub mod root {
         );
     }
     extern "C" {
+        pub fn EncodeStencil_C(
+            cx: *mut root::JSContext,
+            stencil: *mut root::JS::Stencil,
+            out_data: *mut *mut u8,
+            out_len: *mut usize,
+        ) -> root::JS::TranscodeResult;
+    }
+    extern "C" {
+        pub fn EncodeStencilOffThread_C(
+            fc: *mut root::JS::FrontendContext,
+            stencil: *mut root::JS::Stencil,
+            out_data: *mut *mut u8,
+            out_len: *mut usize,
+        ) -> root::JS::TranscodeResult;
+    }
+    extern "C" {
+        pub fn FreeTranscodeBuffer(data: *mut u8, len: usize);
+    }
+    extern "C" {
+        pub fn DecodeStencil_C(
+            cx: *mut root::JSContext,
+            options: *const root::JS::ReadOnlyCompileOptions,
+            data: *const u8,
+            len: usize,
+            out_stencil: *mut *mut root::JS::Stencil,
+        ) -> root::JS::TranscodeResult;
+    }
+    extern "C" {
+        pub fn DecodeStencilOffThread_C(
+            fc: *mut root::JS::FrontendContext,
+            options: *const root::JS::ReadOnlyCompileOptions,
+            data: *const u8,
+            len: usize,
+            out_stencil: *mut *mut root::JS::Stencil,
+        ) -> root::JS::TranscodeResult;
+    }
+    extern "C" {
         pub fn NewProxyObject(
             aCx: *mut root::JSContext,
             aHandler: *const ::std::os::raw::c_void,

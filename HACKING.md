@@ -4,7 +4,7 @@ Design: `docs/design.md`. Read it first.
 
 ## How a function gets implemented
 
-- `mozjs/upstream-bindgen/*.rs` is SpiderMonkey's bindgen output for mozjs_sys 153.6.0-2 (x86_64 Linux, from a Servo debug build's `mozjs_sys` `OUT_DIR`). Don't edit it.
+- `mozjs/upstream-bindgen/*.rs` is SpiderMonkey's bindgen output for mozjs_sys 153.6.0-2 with the patches of servo-ohos's `ohos-main` (`third_party/patches/mozjs`; x86_64 Linux, from a Servo debug build's `mozjs_sys` `OUT_DIR`). Don't edit it.
 - `mozjs/build.rs` runs `mozjs/stub_bindings.py`. It turns every SpiderMonkey function into a Rust function:
   - If `mozjs/src/engine/**/*.rs` contains `pub(crate) unsafe fn NAME(`, the function forwards to it.
   - Otherwise its body panics with "`NAME` is not implemented".
