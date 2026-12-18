@@ -66,7 +66,8 @@ The main commands and their files:
 | --- | --- | --- |
 | `scan-mozjs-surface` | bindgen + shim, then Servo source | `mozjs-api-snapshot.toml`, `mozjs-api-changes.toml`, `servo-mozjs-api-usage.toml` |
 | `prepare-mozjs-upgrade` | the shim checkout, both surfaces | the three files above, both mozjs pins, and a case list |
-| `check-servo-mozjs-api-usage` | Servo source + `servo-mozjs-api-usage.toml` | nothing (check only) |
+| `check-servo-mozjs-api-usage` | Servo source + `servo-mozjs-api-usage.toml` + `servo-mozjs-todo-allowlist.toml` | nothing (check only) |
+| `check-servo-mozjs-todo-usage` | `servo-mozjs-api-usage.toml` + snapshot + `servo-mozjs-todo-allowlist.toml` | nothing (check only) |
 | `run-spidermonkey-contract` | contract cases | `spidermonkey-contract-results.jsonl` |
 | `run-quickjs-contract` | contract cases | `quickjs-contract-results.jsonl` |
 | `run-quickjs-against-golden` | contract cases + checked-in SpiderMonkey results | QuickJS results, comparison |
@@ -126,9 +127,16 @@ receiver types, so a method name defined on more than one shim type is only foll
 `OpenOptions::append(true)` from claiming `AppendToRootedObjectVector`, while `IdVector::deref`
 still reaches `SliceRootedIdVector`.
 
+Usage entries are keyed like the snapshot, by name, arity and bindgen source, because one name can
+be two entries: `NewProxyObject` is a `todo` stub in `jsapi` and implemented in `glue`. A use
+selects one through its path (`js::jsapi`, `js::glue`, or the module a `wrappers2` item forwards
+to); a use that does not say fails the scan, and a reviewed entry for such a name needs a
+`source`. Cases still name entries without arity, so a case covers every used entry of its name.
+
 It is the usage standard: a mozjs upgrade that adds entries does not fail coverage unless Servo
 starts using them. If Servo gains a new call site, `check-servo-mozjs-api-usage` fails until the
-usage file and any newly required case are updated.
+usage file and any newly required case are updated. `servo_commit` in its `[scope]` table records
+the Servo commit it was scanned from (`-dirty` if `components` or `ports` had local changes).
 
 `check-contract-case-coverage` first checks the version places: the exact `mozjs` pin in Servo's
 `Cargo.toml`, the version in `mozjs/Cargo.toml`, the `rev` in Servo's
@@ -194,6 +202,31 @@ for debugging the individual stages.
 `tools/scan_scope.py` is the scanner behind `scope_manifest.py`; it only exposes the `scan`
 subcommand. `scope_manifest.py` owns `servo-mozjs-api-usage.toml`, because it merges the reviewed
 usage list and classifies `direct`/`indirect`. Do not generate the scope file from `scan_scope.py`.
+
+## Unimplemented entries Servo uses
+
+`mozjs/stub_bindings.py` turns every entry the shim does not implement into a stub that panics
+when it is called (`todo` in the snapshot). Servo must not use one unless
+`servo-mozjs-todo-allowlist.toml` lists it, keyed like the snapshot, with the `reason` Servo
+cannot reach it on QuickJS. `unreachable_while` names the entries that reason relies on staying
+unimplemented, such as the callback registration that the shim ignores.
+
+`check-servo-mozjs-todo-usage` checks the checked-in usage file and needs no Servo checkout; it
+also fails when a usage status disagrees with the snapshot. `check-servo-mozjs-api-usage` runs the
+same check on a fresh scan. Both fail on an unlisted `todo` entry Servo uses, and on a listed entry
+that Servo no longer uses, that is no longer `todo`, or whose `unreachable_while` entry is
+implemented now, so the list cannot outlive its reasons.
+
+CI runs `check-mozjs-api-snapshot` and `check-servo-mozjs-todo-usage` for every pull request and
+push to `main` (the `contract-api` job). `.github/workflows/servo-usage.yml` runs
+`check-servo-mozjs-api-usage` against servo-ohos `ohos-main` daily and on demand. It is not a pull
+request check because that branch moves on its own. When it fails, implement the entry or rescan
+and update the usage file, the cases and the allowlist:
+
+```bash
+SERVO_DIR=https://github.com/openharmony-rs/servo-ohos.git SERVO_REF=ohos-main \
+  engine-contract/tools/run.sh scan-mozjs-surface
+```
 
 ## Upgrading mozjs
 
@@ -305,6 +338,7 @@ engine-contract/tools/run.sh check-mozjs-api-snapshot # internal: snapshot match
 engine-contract/tools/run.sh scan-mozjs-api # internal: snapshot and changes only
 engine-contract/tools/run.sh scan-servo-mozjs-api-usage # internal: usage only
 engine-contract/tools/run.sh check-servo-mozjs-api-usage # servo-mozjs-api-usage.toml matches Servo usage
+engine-contract/tools/run.sh check-servo-mozjs-todo-usage # Servo uses no unlisted todo entry
 engine-contract/tools/run.sh check-contract-case-coverage # inventory, usage, and case coverage
 engine-contract/tools/run.sh check-quickjs-shim-fixes # removed differences have fix records
 engine-contract/tools/run.sh run-tool-tests # manifest tool tests in tools/tests

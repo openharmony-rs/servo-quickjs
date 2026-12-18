@@ -68,6 +68,8 @@ class CoverageTest(unittest.TestCase):
         for name, status in entries:
             body.append("\n[[entry]]\n")
             body.append(f'name = "{name}"\n')
+            body.append("arity = 1\n")
+            body.append('source = "jsapi"\n')
             body.append(f'status = "{status}"\n')
             body.append('mode = "direct"\n')
             body.append('provenance = ["components/script/test.rs:1"]\n')
@@ -155,6 +157,53 @@ class CoverageTest(unittest.TestCase):
         )
         self.assertEqual(result, 1)
         self.assertIn("usage entry Scoped says empty, inventory says implemented", output)
+
+    def test_status_is_checked_per_overload(self):
+        self.manifest = self.write(
+            "mozjs-api-snapshot.toml",
+            MANIFEST
+            + """
+[[api]]
+name = "Scoped"
+arity = 2
+source = "gluebindings"
+status = "todo"
+signature = "() -> ()"
+reason = "qjs_todo!"
+""",
+        )
+        scope = self.write(
+            "servo-mozjs-api-usage.toml",
+            """
+            [scope]
+            entries = 1
+
+            [[entry]]
+            name = "Scoped"
+            arity = 2
+            source = "gluebindings"
+            status = "implemented"
+            mode = "direct"
+            provenance = ["components/script/test.rs:1"]
+            """,
+        )
+        result, output = self.run_check(self.coverage([("case", ["Scoped"])]), scope)
+        self.assertEqual(result, 1)
+        self.assertIn("usage entry Scoped says implemented, inventory says todo", output)
+
+    def test_rejects_scope_entry_without_arity_and_source(self):
+        scope = self.write(
+            "servo-mozjs-api-usage.toml",
+            """
+            [[entry]]
+            name = "Scoped"
+            status = "implemented"
+            mode = "direct"
+            provenance = ["components/script/test.rs:1"]
+            """,
+        )
+        with self.assertRaisesRegex(SystemExit, "has no arity or source"):
+            self.run_check(self.coverage([("case", ["Scoped"])]), scope)
 
     def test_rejects_scope_entry_missing_from_manifest(self):
         result, output = self.run_check(

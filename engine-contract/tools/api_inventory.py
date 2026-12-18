@@ -158,11 +158,9 @@ def engine_functions(engine_src):
                 body_end = find_matching(text, body_start, "{", "}")
                 if body_end >= 0:
                     empty = is_empty_body(text[body_start + 1 : body_end], out_params)
-            line = text.count("\n", 0, match.start()) + 1
             functions.setdefault((name, arity), []).append(
                 {
                     "file": os.path.relpath(path, os.path.dirname(engine_src)),
-                    "line": line,
                     "empty": empty,
                 }
             )
@@ -252,8 +250,6 @@ def write_inventory(path, entries, metadata):
         lines.append(f"signature = {quote(entry['signature'])}")
         if entry.get("file"):
             lines.append(f"file = {quote(entry['file'])}")
-        if entry.get("line"):
-            lines.append(f"line = {entry['line']}")
         if entry.get("reason"):
             lines.append(f"reason = {quote(entry['reason'])}")
         lines.append("")
@@ -272,7 +268,6 @@ def generate_entries(bindgen_dir, engine_src, stub):
         if function:
             location = function[0]
             entry["file"] = location["file"]
-            entry["line"] = location["line"]
             if location["empty"]:
                 entry["status"] = "empty"
                 entry["reason"] = EMPTY_REASON
