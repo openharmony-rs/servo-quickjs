@@ -379,6 +379,8 @@ struct JSRuntime {
     int current_exception_col_num;
     /* true if inside an out of memory error, to avoid recursing */
     BOOL in_out_of_memory : 8;
+    /* Servo: the number of out of memory errors, see __JS_EvalInternal() (Q60) */
+    uint32_t out_of_memory_count;
 
     struct JSStackFrame *current_stack_frame;
 
@@ -8345,6 +8347,7 @@ JSValue __attribute__((format(printf, 2, 3))) JS_ThrowInternalError(JSContext *c
 JSValue JS_ThrowOutOfMemory(JSContext *ctx)
 {
     JSRuntime *rt = ctx->rt;
+    rt->out_of_memory_count++; /* Servo (Q60) */
     if (!rt->in_out_of_memory) {
         rt->in_out_of_memory = TRUE;
         JS_ThrowInternalError(ctx, "out of memory");
@@ -23394,6 +23397,11 @@ typedef struct JSParseState {
     const char *filename;
     JSToken token;
     BOOL got_lf; /* true if got line feed before the current token */
+    /* Servo: a lookahead was skipped by js_parse_may_be_arrow_params(), no lookahead
+       is skipped, the native stack ran out (Q60) */
+    uint8_t skipped_lookahead;
+    uint8_t exact_lookahead;
+    uint8_t stack_overflow;
     const uint8_t *last_ptr;
     const uint8_t *buf_start;
     const uint8_t *buf_ptr;
@@ -23415,6 +23423,9 @@ typedef struct JSParseState {
     /* Servo: the line and column (1-based) of each statement position (Q49) */
     DynBuf statement_positions;
 #endif
+    /* Servo: lookahead results and scratch space, see js_parse_skip_parens_token(),
+       or NULL (Q60) */
+    struct JSSkipParens *skip;
 } JSParseState;
 
 typedef struct JSOpCode {
@@ -24153,6 +24164,7 @@ static __exception int next_token(JSParseState *s)
     JSAtom atom;
 
     if (js_check_stack_overflow(s->ctx->rt, 0)) {
+        s->stack_overflow = TRUE; /* Servo (Q60) */
         return js_parse_error(s, "stack overflow");
     }
 
@@ -26169,19 +26181,184 @@ static BOOL has_lf_in_range(const uint8_t *p1, const uint8_t *p2)
     return (memchr(p1, '\n', p2 - p1) != NULL);
 }
 
+/* Servo: the results of js_parse_skip_parens_token() for the brackets that its scans
+   closed, by source offset of the opening bracket (Q60). The parser looks ahead from
+   most brackets that start an expression to the closing one, so without them nested
+   brackets were scanned once per nesting level. The tokens of a scan depend on the
+   source and on which words are keywords where it started (strict mode, generator,
+   async function or module), which the entries record. */
+typedef struct JSSkipParensEntry {
+    uint32_t pos; /* offset of the opening bracket plus one, 0 for a free slot */
+    int16_t tok; /* the token after the closing bracket */
+    uint8_t bits; /* SKIP_HAS_x */
+    uint8_t flags; /* SKIP_ENTRY_LF if a line terminator precedes 'tok', and the keyword mode */
+} JSSkipParensEntry;
+
+#define SKIP_ENTRY_LF 1
+#define SKIP_ENTRY_MODE_SHIFT 1
+/* brackets that close nearer than this are cheaper to scan again */
+#define SKIP_CACHE_MIN_SPAN 64
+/* the nesting levels of a scan */
+#define SKIP_LEVELS 256
+
+/* Servo: allocated for a parse at its first scan, so that the native stack frame of
+   js_parse_skip_parens_token() is no larger than without the cache (Q60) */
+typedef struct JSSkipParens {
+    JSSkipParensEntry *cache;
+    uint32_t cache_size; /* power of two, 0 if not allocated */
+    uint32_t cache_count;
+    /* per level of a scan: its bracket, the offset of the bracket and the SKIP_HAS_x
+       bits of what it holds */
+    char state[SKIP_LEVELS];
+    uint32_t open_pos[SKIP_LEVELS];
+    uint8_t level_bits[SKIP_LEVELS];
+} JSSkipParens;
+
+static void js_parse_free_skip(JSParseState *s)
+{
+    if (s->skip) {
+        js_free(s->ctx, s->skip->cache);
+        js_free(s->ctx, s->skip);
+        s->skip = NULL;
+    }
+}
+
+static int js_parse_keyword_mode(JSParseState *s)
+{
+    JSFunctionDef *fd = s->cur_func;
+    return ((fd->js_mode & JS_MODE_STRICT) != 0) |
+        (func_has_ancestor_kind(fd, -1, JS_FUNC_GENERATOR) << 1) |
+        ((s->is_module || func_has_ancestor_kind(fd, -1, JS_FUNC_ASYNC)) << 2);
+}
+
+static inline uint32_t skip_cache_hash(uint32_t pos, uint32_t size)
+{
+    return (pos * 0x9e3779b1u) >> (32 - ctz32(size));
+}
+
+static JSSkipParensEntry *skip_cache_find(JSParseState *s, uint32_t pos, int mode)
+{
+    JSSkipParens *sp = s->skip;
+    JSSkipParensEntry *e;
+    uint32_t h;
+
+    if (!sp || !sp->cache)
+        return NULL;
+    for (h = skip_cache_hash(pos, sp->cache_size);; h = (h + 1) & (sp->cache_size - 1)) {
+        e = &sp->cache[h];
+        if (e->pos == 0)
+            return NULL;
+        if (e->pos == pos + 1)
+            return (e->flags >> SKIP_ENTRY_MODE_SHIFT) == mode ? e : NULL;
+    }
+}
+
+/* only a cache: nothing is recorded when memory is short, or when a table of more
+   than 256 entries would need more memory than the source. A result replaces the
+   one that a scan from an enclosing function recorded in another keyword mode,
+   which the parser can no longer use. */
+static void skip_cache_add(JSParseState *s, uint32_t pos, int tok, BOOL lf, int bits, int mode)
+{
+    JSSkipParens *sp = s->skip;
+    JSSkipParensEntry *e, *t;
+    uint32_t i, h, new_size;
+
+    if (2 * (sp->cache_count + 1) > sp->cache_size) {
+        new_size = sp->cache_size ? 2 * sp->cache_size : 256;
+        if (new_size > 256 && new_size * sizeof(*t) > s->buf_end - s->buf_start)
+            return;
+        t = js_mallocz_rt(s->ctx->rt, new_size * sizeof(*t));
+        if (!t)
+            return;
+        for (i = 0; i < sp->cache_size; i++) {
+            e = &sp->cache[i];
+            if (e->pos) {
+                for (h = skip_cache_hash(e->pos - 1, new_size); t[h].pos; h = (h + 1) & (new_size - 1))
+                    continue;
+                t[h] = *e;
+            }
+        }
+        js_free(s->ctx, sp->cache);
+        sp->cache = t;
+        sp->cache_size = new_size;
+    }
+    for (h = skip_cache_hash(pos, sp->cache_size);; h = (h + 1) & (sp->cache_size - 1)) {
+        e = &sp->cache[h];
+        if (e->pos == pos + 1)
+            goto set;
+        if (e->pos == 0)
+            break;
+    }
+    sp->cache_count++;
+ set:
+    e->pos = pos + 1;
+    e->tok = tok;
+    e->bits = bits;
+    e->flags = lf | (mode << SKIP_ENTRY_MODE_SHIFT);
+}
+
 /* XXX: improve speed with early bailout */
 /* XXX: no longer works if regexps are present. Could use previous
    regexp parsing heuristics to handle most cases */
 static int js_parse_skip_parens_token(JSParseState *s, int *pbits, BOOL no_line_terminator)
 {
-    char state[256];
-    size_t level = 0;
+    /* Servo: per level, the bracket and, for the cache, the offset of the bracket and
+       the SKIP_HAS_x bits of what it holds, in s->skip or else only the brackets on
+       the stack (Q60) */
+    char *state;
+    uint32_t *open_pos;
+    uint8_t *level_bits;
+    size_t level = 0, closed = 0;
     JSParsePos pos;
     int last_tok, tok = TOK_EOF;
-    int c, tok_len, bits = 0;
+    int c, tok_len, bits = 0, mode = 0;
     const uint8_t *last_token_ptr;
-    
+    BOOL use_cache, has_exception, stack_overflow;
+    uint32_t out_of_memory_count;
+#ifdef CONFIG_DEBUGGER
+    const uint8_t *source_url;
+    int source_url_len;
+#endif
+    JSSkipParensEntry *e;
+
+    /* Servo: the scan reads ahead: the errors it meets, other than running out of
+       memory or of native stack, and the sourceURL directives of the comments it reads
+       are dropped (Q60) */
+    has_exception = JS_HasException(s->ctx);
+    out_of_memory_count = s->ctx->rt->out_of_memory_count;
+    stack_overflow = s->stack_overflow;
+#ifdef CONFIG_DEBUGGER
+    source_url = s->source_url;
+    source_url_len = s->source_url_len;
+#endif
+    if (!s->skip)
+        s->skip = js_mallocz_rt(s->ctx->rt, sizeof(*s->skip));
+    if (s->skip) {
+        state = s->skip->state;
+        open_pos = s->skip->open_pos;
+        level_bits = s->skip->level_bits;
+    } else {
+        state = alloca(SKIP_LEVELS);
+        open_pos = NULL;
+        level_bits = NULL;
+    }
+
+    use_cache = s->skip && s->buf_end - s->buf_start < UINT32_MAX;
+    if (use_cache) {
+        mode = js_parse_keyword_mode(s);
+        e = skip_cache_find(s, s->token.ptr - s->buf_start, mode);
+        if (e) {
+            if (pbits)
+                *pbits = e->bits;
+            if (no_line_terminator && (e->flags & SKIP_ENTRY_LF))
+                return '\n';
+            return e->tok;
+        }
+    }
+
     /* protect from underflow */
+    if (level_bits)
+        level_bits[level] = 0;
     state[level++] = 0;
 
     js_parse_get_pos(s, &pos);
@@ -26191,21 +26368,27 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, BOOL no_line_
         case '(':
         case '[':
         case '{':
-            if (level >= sizeof(state))
+            if (level >= SKIP_LEVELS)
                 goto done;
+            if (level_bits) {
+                open_pos[level] = s->token.ptr - s->buf_start;
+                level_bits[level] = 0;
+            }
             state[level++] = s->token.val;
             break;
         case ')':
             if (state[--level] != '(')
                 goto done;
-            break;
+            goto close_level;
         case ']':
             if (state[--level] != '[')
                 goto done;
-            break;
+            goto close_level;
         case '}':
             c = state[--level];
             if (c == '`') {
+                if (level_bits)
+                    level_bits[level - 1] |= level_bits[level] & SKIP_HAS_ASSIGNMENT;
                 /* continue the parsing of the template */
                 free_token(s, &s->token);
                 /* Resume TOK_TEMPLATE parsing (s->token.line_num and
@@ -26217,14 +26400,21 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, BOOL no_line_
             } else if (c != '{') {
                 goto done;
             }
+        close_level:
+            if (level_bits) {
+                level_bits[level - 1] |= level_bits[level] & SKIP_HAS_ASSIGNMENT;
+                closed = level;
+            }
             break;
         case TOK_TEMPLATE:
         handle_template:
             if (s->token.u.str.sep != '`') {
                 /* '${' inside the template : closing '}' and continue
                    parsing the template */
-                if (level >= sizeof(state))
+                if (level >= SKIP_LEVELS)
                     goto done;
+                if (level_bits)
+                    level_bits[level] = 0;
                 state[level++] = '`';
             }
             break;
@@ -26234,14 +26424,20 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, BOOL no_line_
             if (level == 2) {
                 bits |= SKIP_HAS_SEMI;
             }
+            if (level_bits)
+                level_bits[level - 1] |= SKIP_HAS_SEMI;
             break;
         case TOK_ELLIPSIS:
             if (level == 2) {
                 bits |= SKIP_HAS_ELLIPSIS;
             }
+            if (level_bits)
+                level_bits[level - 1] |= SKIP_HAS_ELLIPSIS;
             break;
         case '=':
             bits |= SKIP_HAS_ASSIGNMENT;
+            if (level_bits)
+                level_bits[level - 1] |= SKIP_HAS_ASSIGNMENT;
             break;
 
         case TOK_DIV_ASSIGN:
@@ -26253,7 +26449,6 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, BOOL no_line_
             if (is_regexp_allowed(last_tok)) {
                 s->buf_ptr -= tok_len;
                 if (js_parse_regexp(s)) {
-                    /* XXX: should clear the exception */
                     goto done;
                 }
             }
@@ -26269,8 +26464,16 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, BOOL no_line_
         }
         last_token_ptr = s->token.ptr;
         if (next_token(s)) {
-            /* XXX: should clear the exception generated by next_token() */
             break;
+        }
+        if (closed) {
+            if (use_cache && s->token.ptr - s->buf_start - open_pos[closed] >= SKIP_CACHE_MIN_SPAN) {
+                skip_cache_add(s, open_pos[closed],
+                               token_is_pseudo_keyword(s, JS_ATOM_of) ? TOK_OF : s->token.val,
+                               has_lf_in_range(last_token_ptr, s->token.ptr),
+                               level_bits[closed], mode);
+            }
+            closed = 0;
         }
         if (level <= 1) {
             tok = s->token.val;
@@ -26285,9 +26488,76 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, BOOL no_line_
     if (pbits) {
         *pbits = bits;
     }
+    /* Servo (Q60) */
+#ifdef CONFIG_DEBUGGER
+    s->source_url = source_url;
+    s->source_url_len = source_url_len;
+#endif
+    if (!has_exception && JS_HasException(s->ctx)) {
+        if (s->ctx->rt->out_of_memory_count != out_of_memory_count ||
+            s->stack_overflow != stack_overflow)
+            return -1;
+        JS_FreeValue(s->ctx, JS_GetException(s->ctx));
+    }
     if (js_parse_seek_token(s, &pos))
         return -1;
     return tok;
+}
+
+/* Servo: FALSE if the token after the current '(' cannot start the parameters of an
+   arrow function, so that the lookahead to its ')' is not needed (Q60): a number, a
+   string, a template, a punctuator other than ')', '[', '{' and '...', or one of the
+   keywords below. Anything this reading may get wrong (non-ASCII characters, escapes,
+   line comments that hold more than ASCII, HTML-like comments, the end of the source)
+   counts as possible parameters. A parse that skipped a lookahead and failed is done
+   again with all of them (see __JS_EvalInternal()), so that errors are reported where
+   the lookahead would have led the parser. */
+static BOOL js_parse_may_be_arrow_params(JSParseState *s)
+{
+    static const char keywords[][9] = { "function", "in", "import", "export" };
+    const uint8_t *p = s->buf_ptr, *p1;
+    int c, i;
+
+    if (s->exact_lookahead)
+        return TRUE;
+    for (;;) {
+        c = *p;
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f') {
+            p++;
+        } else if (c == '/' && p[1] == '*') {
+            for (p += 2; !(p[0] == '*' && p[1] == '/'); p++) {
+                if (p >= s->buf_end)
+                    return TRUE;
+            }
+            p += 2;
+        } else if (c == '/' && p[1] == '/') {
+            for (p += 2; *p != '\n' && *p != '\r'; p++) {
+                if (*p >= 0x80 || p >= s->buf_end)
+                    return TRUE;
+            }
+        } else {
+            break;
+        }
+    }
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$') {
+        for (p1 = p + 1; (*p1 >= 'a' && *p1 <= 'z') || (*p1 >= 'A' && *p1 <= 'Z') ||
+                 (*p1 >= '0' && *p1 <= '9') || *p1 == '_' || *p1 == '$'; p1++)
+            continue;
+        if (*p1 == '\\' || *p1 >= 0x80)
+            return TRUE;
+        for (i = 0; i < countof(keywords); i++) {
+            if ((size_t)(p1 - p) == strlen(keywords[i]) && !memcmp(p, keywords[i], p1 - p))
+                break;
+        }
+        if (i == countof(keywords))
+            return TRUE;
+    } else if (c == ')' || c == '[' || c == '{' || c == '.' || c == '\\' || c >= 0x80 ||
+               c == '\0' || (c == '<' && p[1] == '!' && p[2] == '-' && p[3] == '-') ||
+               (c == '-' && p[1] == '-' && p[2] == '>')) {
+        return TRUE;
+    }
+    s->skipped_lookahead = TRUE;
+    return FALSE;
 }
 
 static void set_object_name(JSParseState *s, JSAtom name)
@@ -27757,7 +28027,8 @@ static int js_parse_destructuring_element(JSParseState *s, int tok, int is_arg,
 
     if (has_ellipsis < 0) {
         /* pre-parse destructuration target for spread detection */
-        js_parse_skip_parens_token(s, &skip_bits, FALSE);
+        if (js_parse_skip_parens_token(s, &skip_bits, FALSE) == -1) /* Servo (Q60) */
+            return -1;
         has_ellipsis = skip_bits & SKIP_HAS_ELLIPSIS;
     }
 
@@ -27839,9 +28110,11 @@ static int js_parse_destructuring_element(JSParseState *s, int tok, int is_arg,
             if (prop_type == PROP_TYPE_IDENT) {
                 if (next_token(s))
                     goto prop_error;
-                if ((s->token.val == '[' || s->token.val == '{')
-                    &&  ((tok1 = js_parse_skip_parens_token(s, &skip_bits, FALSE)) == ',' ||
-                         tok1 == '=' || tok1 == '}')) {
+                tok1 = 0;
+                if ((s->token.val == '[' || s->token.val == '{') &&
+                    (tok1 = js_parse_skip_parens_token(s, &skip_bits, FALSE)) == -1) /* Servo (Q60) */
+                    goto prop_error;
+                if (tok1 == ',' || tok1 == '=' || tok1 == '}') {
                     if (prop_name == JS_ATOM_NULL) {
                         /* computed property name on stack */
                         if (has_ellipsis) {
@@ -28083,15 +28356,17 @@ static int js_parse_destructuring_element(JSParseState *s, int tok, int is_arg,
                     return js_parse_error(s, "missing binding pattern...");
                 has_spread = TRUE;
             }
+            tok1 = 0;
+            if ((s->token.val == '[' || s->token.val == '{') &&
+                (tok1 = js_parse_skip_parens_token(s, &skip_bits, FALSE)) == -1) /* Servo (Q60) */
+                return -1;
             if (s->token.val == ',') {
                 /* do nothing, skip the value, has_spread is false */
                 emit_op(s, OP_for_of_next);
                 emit_u8(s, 0);
                 emit_op(s, OP_drop);
                 emit_op(s, OP_drop);
-            } else if ((s->token.val == '[' || s->token.val == '{')
-                   &&  ((tok1 = js_parse_skip_parens_token(s, &skip_bits, FALSE)) == ',' ||
-                        tok1 == '=' || tok1 == ']')) {
+            } else if (tok1 == ',' || tok1 == '=' || tok1 == ']') {
                 if (has_spread) {
                     if (tok1 == '=')
                         return js_parse_error(s, "rest element cannot have a default value");
@@ -29412,7 +29687,7 @@ static __exception int js_parse_cond_expr(JSParseState *s, int parse_flags)
 /* allowed parse_flags: PF_IN_ACCEPTED */
 static __exception int js_parse_assign_expr2(JSParseState *s, int parse_flags)
 {
-    int opcode, op, scope, skip_bits;
+    int opcode, op = 0, scope, skip_bits = 0;
     JSAtom name0 = JS_ATOM_NULL;
     JSAtom name;
 
@@ -29553,11 +29828,13 @@ static __exception int js_parse_assign_expr2(JSParseState *s, int parse_flags)
             emit_label(s, label_next);
         }
         return 0;
-    } else if (s->token.val == '(' &&
-               js_parse_skip_parens_token(s, NULL, TRUE) == TOK_ARROW) {
+    } else if (s->token.val == '(' && js_parse_may_be_arrow_params(s) && /* Servo (Q60) */
+               (skip_bits = js_parse_skip_parens_token(s, NULL, TRUE)) == TOK_ARROW) {
         return js_parse_function_decl(s, JS_PARSE_FUNC_ARROW,
                                       JS_FUNC_NORMAL, JS_ATOM_NULL,
                                       s->token.ptr);
+    } else if (skip_bits == -1) { /* Servo (Q60) */
+        return -1;
     } else if (token_is_pseudo_keyword(s, JS_ATOM_async)) {
         const uint8_t *source_ptr;
         int tok;
@@ -29572,8 +29849,9 @@ static __exception int js_parse_assign_expr2(JSParseState *s, int parse_flags)
         js_parse_get_pos(s, &pos);
         if (next_token(s))
             return -1;
-        if ((s->token.val == '(' &&
-             js_parse_skip_parens_token(s, NULL, TRUE) == TOK_ARROW) ||
+        tok = 0;
+        if ((s->token.val == '(' && js_parse_may_be_arrow_params(s) && /* Servo (Q60) */
+             (tok = js_parse_skip_parens_token(s, NULL, TRUE)) == TOK_ARROW) ||
             (s->token.val == TOK_IDENT && !s->token.u.ident.is_reserved &&
              peek_token(s, TRUE) == TOK_ARROW)) {
             return js_parse_function_decl(s, JS_PARSE_FUNC_ARROW,
@@ -29581,7 +29859,7 @@ static __exception int js_parse_assign_expr2(JSParseState *s, int parse_flags)
                                           source_ptr);
         } else {
             /* undo the token parsing */
-            if (js_parse_seek_token(s, &pos))
+            if (tok == -1 || js_parse_seek_token(s, &pos)) /* Servo (Q60) */
                 return -1;
         }
     } else if (s->token.val == TOK_IDENT &&
@@ -29590,10 +29868,12 @@ static __exception int js_parse_assign_expr2(JSParseState *s, int parse_flags)
                                       JS_FUNC_NORMAL, JS_ATOM_NULL,
                                       s->token.ptr);
     } else if ((s->token.val == '{' || s->token.val == '[') &&
-               js_parse_skip_parens_token(s, &skip_bits, FALSE) == '=') {
+               (op = js_parse_skip_parens_token(s, &skip_bits, FALSE)) == '=') {
         if (js_parse_destructuring_element(s, 0, 0, FALSE, skip_bits & SKIP_HAS_ELLIPSIS, TRUE, FALSE) < 0)
             return -1;
         return 0;
+    } else if (op == -1) { /* Servo (Q60) */
+        return -1;
     }
  next:
     if (s->token.val == TOK_IDENT) {
@@ -30001,9 +30281,11 @@ static __exception int js_parse_var(JSParseState *s, int parse_flags, int tok,
             }
             JS_FreeAtom(ctx, name);
         } else {
-            int skip_bits;
-            if ((s->token.val == '[' || s->token.val == '{')
-            &&  js_parse_skip_parens_token(s, &skip_bits, FALSE) == '=') {
+            int skip_bits, tok1 = 0;
+            if ((s->token.val == '[' || s->token.val == '{') &&
+                (tok1 = js_parse_skip_parens_token(s, &skip_bits, FALSE)) == -1) /* Servo (Q60) */
+                return -1;
+            if (tok1 == '=') {
                 emit_statement_pos(s, s->token.ptr); /* Servo: the pattern (Q49) */
                 emit_op(s, OP_undefined);
                 if (js_parse_destructuring_element(s, tok, 0, TRUE, skip_bits & SKIP_HAS_ELLIPSIS, TRUE, export_flag) < 0)
@@ -30158,8 +30440,11 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
         return js_parse_error(s, "'for of' expression cannot start with 'async'");
     } else {
         int skip_bits;
-        if ((s->token.val == '[' || s->token.val == '{')
-        &&  ((tok1 = js_parse_skip_parens_token(s, &skip_bits, FALSE)) == TOK_IN || tok1 == TOK_OF)) {
+        tok1 = 0;
+        if ((s->token.val == '[' || s->token.val == '{') &&
+            (tok1 = js_parse_skip_parens_token(s, &skip_bits, FALSE)) == -1) /* Servo (Q60) */
+            return -1;
+        if (tok1 == TOK_IN || tok1 == TOK_OF) {
             if (js_parse_destructuring_element(s, 0, 0, TRUE, skip_bits & SKIP_HAS_ELLIPSIS, TRUE, FALSE) < 0)
                 return -1;
         } else {
@@ -30555,7 +30840,8 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
             bits = 0;
             is_async = FALSE;
             if (s->token.val == '(') {
-                js_parse_skip_parens_token(s, &bits, FALSE);
+                if (js_parse_skip_parens_token(s, &bits, FALSE) == -1) /* Servo (Q60) */
+                    goto fail;
             } else if (s->token.val == TOK_AWAIT) {
                 if (!(s->cur_func->func_kind & JS_FUNC_ASYNC)) {
                     js_parse_error(s, "for await is only valid in asynchronous functions");
@@ -38342,7 +38628,8 @@ static __exception int js_parse_function_decl2(JSParseState *s,
             int skip_bits;
             /* if there is an '=' inside the parameter list, we
                consider there is a parameter expression inside */
-            js_parse_skip_parens_token(s, &skip_bits, FALSE);
+            if (js_parse_skip_parens_token(s, &skip_bits, FALSE) == -1) /* Servo (Q60) */
+                goto fail;
             if (skip_bits & SKIP_HAS_ASSIGNMENT)
                 fd->has_parameter_expressions = TRUE;
             if (next_token(s))
@@ -38834,12 +39121,13 @@ JSValue JS_EvalFunction(JSContext *ctx, JSValue fun_obj)
 }
 
 /* 'input' must be zero terminated i.e. input[input_len] = '\0'. */
-static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
+static JSValue js_eval_internal1(JSContext *ctx, JSParseState *s, JSValueConst this_obj,
                                  const char *input, size_t input_len,
-                                 const char *filename, int flags, int scope_idx)
+                                 const char *filename, int flags, int scope_idx,
+                                 BOOL exact_lookahead, BOOL *pretry)
 {
-    JSParseState s1, *s = &s1;
     int err, js_mode, eval_type;
+    uint32_t out_of_memory_count;
     JSValue fun_obj, ret_val;
     JSStackFrame *sf;
     JSVarRef **var_refs;
@@ -38850,6 +39138,7 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
     js_parse_init(ctx, s, input, input_len, filename);
     skip_shebang(&s->buf_ptr, s->buf_end);
     s->standalone_function = (flags & JS_EVAL_FLAG_STANDALONE_FUNCTION) != 0; /* Servo (patch Q52) */
+    s->exact_lookahead = exact_lookahead; /* Servo (Q60) */
 
     eval_type = flags & JS_EVAL_TYPE_MASK;
     m = NULL;
@@ -38928,7 +39217,12 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
     push_scope(s); /* body scope */
     fd->body_scope = fd->scope_level;
 
+    out_of_memory_count = ctx->rt->out_of_memory_count; /* Servo (Q60) */
     err = js_parse_program(s);
+    /* Servo (Q60) */
+    js_parse_free_skip(s);
+    *pretry = err && s->skipped_lookahead && !s->stack_overflow &&
+        ctx->rt->out_of_memory_count == out_of_memory_count;
     if (err) {
     fail:
         free_token(s, &s->token);
@@ -39015,6 +39309,32 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
     if (m)
         JS_FreeValue(ctx, JS_MKPTR(JS_TAG_MODULE, m));
     return JS_EXCEPTION;
+}
+
+/* Servo: a parse that skipped lookaheads and failed is done again without skipping
+   any, so that its error is the one the lookaheads give, unless it ran out of memory
+   or of native stack. The parse state is not on the native stack, which the parse
+   needs (Q60). */
+static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
+                                 const char *input, size_t input_len,
+                                 const char *filename, int flags, int scope_idx)
+{
+    JSParseState *s;
+    BOOL retry = FALSE;
+    JSValue ret;
+
+    s = js_malloc(ctx, sizeof(*s));
+    if (!s)
+        return JS_EXCEPTION;
+    ret = js_eval_internal1(ctx, s, this_obj, input, input_len, filename, flags, scope_idx,
+                            FALSE, &retry);
+    if (retry) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        ret = js_eval_internal1(ctx, s, this_obj, input, input_len, filename, flags, scope_idx,
+                                TRUE, &retry);
+    }
+    js_free(ctx, s);
+    return ret;
 }
 
 /* the indirection is needed to make 'eval' optional */
