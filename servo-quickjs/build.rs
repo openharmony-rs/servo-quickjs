@@ -26,8 +26,13 @@ fn main() {
         .flag_if_supported("-Wno-infinite-recursion")
         .warnings(false);
     // Optimized in debug builds too, like SpiderMonkey: at -O0 a promise job takes twice the
-    // instructions. `CFLAGS=-O0` still applies after this, for debugging QuickJS itself.
-    if std::env::var("OPT_LEVEL").as_deref() == Ok("0") {
+    // instructions. Profiles that optimize for size (opt-level "s" or "z") still get -O2 for the
+    // interpreter's speed, unless `SERVO_QUICKJS_OPT_FOR_SIZE=1`. `CFLAGS` (e.g. `-O0`, for
+    // debugging QuickJS itself) still applies after this.
+    println!("cargo:rerun-if-env-changed=SERVO_QUICKJS_OPT_FOR_SIZE");
+    let for_size = std::env::var("SERVO_QUICKJS_OPT_FOR_SIZE").as_deref() == Ok("1");
+    let opt_level = std::env::var("OPT_LEVEL").unwrap_or_default();
+    if opt_level == "0" || (matches!(opt_level.as_str(), "s" | "z") && !for_size) {
         build.opt_level(2);
     }
     if std::env::var_os("CARGO_FEATURE_DUMP_LEAKS").is_some() {
