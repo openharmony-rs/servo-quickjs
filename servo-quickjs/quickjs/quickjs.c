@@ -327,6 +327,8 @@ typedef struct {
 
 /* end JS Malloc */
 
+#define JS_SHAPE_RING_SIZE 32 /* Servo: a power of two (Q65) */
+
 struct JSRuntime {
     JSMallocContext malloc_ctx;
     const char *rt_info;
@@ -480,6 +482,10 @@ struct JSRuntime {
     int shape_hash_size;
     int shape_hash_count; /* number of hashed shapes */
     JSShape **shape_hash;
+    /* Servo: counted, hashed shapes whose last object was freed (Q65) */
+    JSShape *shape_ring[JS_SHAPE_RING_SIZE];
+    uint8_t shape_ring_pos;
+    BOOL shape_ring_enabled;
     void *user_opaque;
 };
 
@@ -1129,6 +1135,9 @@ struct JSShape {
     /* true if the shape is inserted in the shape hash table. If not,
        JSShape.hash is not valid */
     uint8_t is_hashed;
+    /* Servo: objects that reached this hashed shape while it had no parent,
+       up to JS_SHAPE_CHAIN_REACH (Q65) */
+    uint8_t chain_reach;
     uint32_t hash; /* current hash value */
     uint32_t prop_hash_mask; /* >= 2 */
     int prop_size; /* allocated properties */
@@ -1136,6 +1145,9 @@ struct JSShape {
     int deleted_prop_count;
     JSShape *shape_hash_next; /* in JSRuntime.shape_hash[h] list */
     JSObject *proto;
+    /* Servo: counted, a hashed shape with one property less that this
+       hashed shape was made from (Q65) */
+    JSShape *parent;
     uint32_t hash_table[]; /* prop_hash_mask + 1 elements */
     /* followed by JSShapeProperty prop[prop_size]; */
 };
@@ -1544,6 +1556,7 @@ static int JS_GetOwnPropertyInternal(JSContext *ctx, JSPropertyDescriptor *desc,
 static void js_free_desc(JSContext *ctx, JSPropertyDescriptor *desc);
 static int JS_AddIntrinsicBasicObjects(JSContext *ctx);
 static void js_free_shape(JSRuntime *rt, JSShape *sh);
+static void js_shape_ring_clear(JSRuntime *rt);
 static void js_free_shape_null(JSRuntime *rt, JSShape *sh);
 static int js_shape_prepare_update(JSContext *ctx, JSObject *p,
                                    JSShapeProperty **pprs);
@@ -2696,6 +2709,10 @@ void JS_FreeRuntimeWithCallback(JSRuntime *rt, JSRuntimeShutdownCallback *callba
 
     js_free_rt(rt, rt->proto_cache);
     rt->proto_cache = NULL;
+
+    /* Servo (Q65) */
+    rt->shape_ring_enabled = FALSE;
+    js_shape_ring_clear(rt);
 
     JS_FreeValueRT(rt, rt->current_exception);
     JS_FreeAtomRT(rt, rt->current_exception_filename);
@@ -5486,6 +5503,7 @@ static int init_shape_hash(JSRuntime *rt)
                                    rt->shape_hash_size);
     if (!rt->shape_hash)
         return -1;
+    rt->shape_ring_enabled = TRUE; /* Servo (Q65) */
     return 0;
 }
 
@@ -5575,12 +5593,14 @@ static inline JSShape *js_new_shape_nohash(JSContext *ctx, JSObject *proto,
         proto->is_prototype = TRUE;
     }
     sh->proto = proto;
+    sh->parent = NULL;
     memset(sh->hash_table, 0, sizeof(sh->hash_table[0]) * hash_size);
     sh->prop_hash_mask = hash_size - 1;
     sh->prop_size = prop_size;
     sh->prop_count = 0;
     sh->deleted_prop_count = 0;
     sh->is_hashed = FALSE;
+    sh->chain_reach = 0;
     return sh;
 }
 
@@ -5632,6 +5652,8 @@ static JSShape *js_clone_shape(JSContext *ctx, JSShape *sh1)
     js_rc(sh)->ref_count = 1;
     add_gc_object(ctx->rt, &sh->header, JS_GC_OBJ_TYPE_SHAPE);
     sh->is_hashed = FALSE;
+    sh->chain_reach = 0;
+    sh->parent = NULL;
     if (sh->proto) {
         JS_DupValue(ctx, JS_MKPTR(JS_TAG_OBJECT, sh->proto));
     }
@@ -5651,20 +5673,28 @@ static void js_free_shape0(JSRuntime *rt, JSShape *sh)
 {
     uint32_t i;
     JSShapeProperty *pr;
+    JSShape *parent;
 
-    assert(js_rc(sh)->ref_count == 0);
-    if (sh->is_hashed)
-        js_shape_hash_unlink(rt, sh);
-    if (sh->proto != NULL) {
-        JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, sh->proto));
+    for(;;) {
+        assert(js_rc(sh)->ref_count == 0);
+        parent = sh->parent;
+        if (sh->is_hashed)
+            js_shape_hash_unlink(rt, sh);
+        if (sh->proto != NULL) {
+            JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, sh->proto));
+        }
+        pr = get_shape_prop(sh);
+        for(i = 0; i < sh->prop_count; i++) {
+            JS_FreeAtomRT(rt, pr->atom);
+            pr++;
+        }
+        remove_gc_object(&sh->header);
+        js_free_rt(rt, sh);
+        /* Servo: a loop, as chains of parents can be long (Q65) */
+        if (!parent || --js_rc(parent)->ref_count > 0)
+            break;
+        sh = parent;
     }
-    pr = get_shape_prop(sh);
-    for(i = 0; i < sh->prop_count; i++) {
-        JS_FreeAtomRT(rt, pr->atom);
-        pr++;
-    }
-    remove_gc_object(&sh->header);
-    js_free_rt(rt, sh);
 }
 
 static void js_free_shape(JSRuntime *rt, JSShape *sh)
@@ -5843,6 +5873,7 @@ static int add_shape_property(JSContext *ctx, JSShape **psh,
     }
     if (sh->is_hashed) {
         sh->hash = new_shape_hash;
+        sh->chain_reach = 0; /* Servo (Q65) */
         js_shape_hash_link(rt, sh);
     }
     /* Initialize the new shape property.
@@ -5898,7 +5929,12 @@ static JSShape *find_hashed_shape_prop(JSRuntime *rt, JSShape *sh,
             sh1->prop_count == ((n = sh->prop_count) + 1)) {
             JSShapeProperty *prop = get_shape_prop(sh);
             JSShapeProperty *prop1 = get_shape_prop(sh1);
-            for(i = 0; i < n; i++) {
+            /* Servo: a child of 'sh' has its properties (Q65) */
+            if (sh1->parent == sh)
+                i = n;
+            else
+                i = 0;
+            for(; i < n; i++) {
                 if (unlikely(prop1[i].atom != prop[i].atom) ||
                     unlikely(prop1[i].flags != prop[i].flags))
                     goto next;
@@ -5911,6 +5947,134 @@ static JSShape *find_hashed_shape_prop(JSRuntime *rt, JSShape *sh,
     next: ;
     }
     return NULL;
+}
+
+/* Servo: chains of hashed shapes (Q65). Objects built the same way (by a
+   constructor, or as literals of the same site) used to copy a shared shape
+   and grow the copy in place, so that the next one found no shape for its
+   first properties and only shared the shape of the complete object. Once
+   JS_SHAPE_CHAIN_REACH objects have reached a hashed shape that has no
+   parent, the next object that reaches it makes the shape it came from its
+   parent, which keeps that shape alive and lets the object after it link
+   the step before: the chain grows by one prefix per object until it
+   reaches the empty shape, and later objects find every step. A parent is
+   made with the size of its child, so that an object following the chain
+   resizes its properties once. Shapes of chains are never changed in place,
+   and a ring keeps the last hashed shapes whose objects were freed until the
+   next GC, so that short-lived objects find their chain too. Key sequences
+   built fewer times (objects used as maps, and their copies) keep the
+   shapes they had. */
+#define JS_SHAPE_CHAIN_MAX 32
+#define JS_SHAPE_CHAIN_REACH 4
+
+/* a hashed copy of 'sh', a hashed shape without a parent, with room for
+   'prop_size' properties; NULL, with no exception, if memory is short */
+static JSShape *js_chain_shape_copy(JSRuntime *rt, JSShape *sh, int prop_size)
+{
+    JSShape *new_sh;
+    JSShapeProperty *pr;
+    uint32_t i, hash_size;
+    intptr_t h;
+
+    hash_size = sh->prop_hash_mask + 1;
+    while (hash_size < prop_size)
+        hash_size = 2 * hash_size;
+    if (2 * (rt->shape_hash_count + 1) > rt->shape_hash_size)
+        resize_shape_hash(rt, rt->shape_hash_bits + 1);
+    new_sh = js_malloc_rt(rt, get_shape_size(hash_size, prop_size));
+    if (!new_sh)
+        return NULL;
+    memcpy(&new_sh->header + 1, &sh->header + 1,
+           sizeof(JSShape) - sizeof(JSGCObjectHeader));
+    js_rc(new_sh)->ref_count = 1;
+    add_gc_object(rt, &new_sh->header, JS_GC_OBJ_TYPE_SHAPE);
+    if (new_sh->proto)
+        JS_DupValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, new_sh->proto));
+    new_sh->prop_hash_mask = hash_size - 1;
+    new_sh->prop_size = prop_size;
+    memset(new_sh->hash_table, 0, sizeof(new_sh->hash_table[0]) * hash_size);
+    pr = get_shape_prop(new_sh);
+    memcpy(pr, get_shape_prop(sh), sizeof(pr[0]) * sh->prop_count);
+    for(i = 0; i < sh->prop_count; i++, pr++) {
+        JS_DupAtomRT(rt, pr->atom);
+        h = (uintptr_t)pr->atom & (hash_size - 1);
+        pr->hash_next = new_sh->hash_table[h];
+        new_sh->hash_table[h] = i + 1;
+    }
+    js_shape_hash_link(rt, new_sh);
+    return new_sh;
+}
+
+/* an object with the shape 'sh' found 't', a hashed shape without a parent
+   and with one property more */
+static no_inline void js_shape_reached(JSRuntime *rt, JSShape *sh, JSShape *t)
+{
+    JSShape *parent = NULL;
+
+    if (t->chain_reach < JS_SHAPE_CHAIN_REACH) {
+        t->chain_reach++;
+        return;
+    }
+    /* the object's own shape, which it is about to release */
+    if (js_rc(sh)->ref_count == 1 && sh->prop_count != 0 && !sh->parent &&
+        sh->prop_size < t->prop_size)
+        parent = js_chain_shape_copy(rt, sh, t->prop_size);
+    if (!parent)
+        parent = js_dup_shape(sh);
+    parent->chain_reach = JS_SHAPE_CHAIN_REACH;
+    t->parent = parent;
+}
+
+static void js_shape_ring_clear(JSRuntime *rt)
+{
+    JSShape *sh;
+    BOOL enabled;
+    int i;
+
+    enabled = rt->shape_ring_enabled;
+    rt->shape_ring_enabled = FALSE;
+    for(i = 0; i < JS_SHAPE_RING_SIZE; i++) {
+        sh = rt->shape_ring[i];
+        if (sh) {
+            rt->shape_ring[i] = NULL;
+            js_free_shape(rt, sh);
+        }
+    }
+    rt->shape_ring_enabled = enabled;
+}
+
+/* TRUE if freeing 'sh', whose count is 1, frees its prototype: nothing but
+   'sh' and the parents it frees holds it, so no object can take it again */
+static BOOL js_shape_frees_proto(JSShape *sh)
+{
+    JSObject *proto = sh->proto;
+    int n = 1;
+
+    if (!proto || js_rc(proto)->ref_count > sh->prop_count + 1)
+        return FALSE;
+    for(; sh->parent; sh = sh->parent, n++) {
+        if (js_rc(sh->parent)->ref_count != 1)
+            return FALSE;
+    }
+    return js_rc(proto)->ref_count == n;
+}
+
+/* release the reference of an object to its shape */
+static void js_free_object_shape(JSRuntime *rt, JSShape *sh)
+{
+    JSShape *old;
+
+    if (sh->is_hashed && js_rc(sh)->ref_count == 1 && sh->prop_count != 0 &&
+        rt->shape_ring_enabled && rt->gc_phase != JS_GC_PHASE_REMOVE_CYCLES &&
+        !js_shape_frees_proto(sh)) {
+        old = rt->shape_ring[rt->shape_ring_pos];
+        rt->shape_ring[rt->shape_ring_pos] = sh;
+        rt->shape_ring_pos = (rt->shape_ring_pos + 1) & (JS_SHAPE_RING_SIZE - 1);
+        if (old)
+            js_free_shape(rt, old);
+    } else {
+        js_free_shape(rt, sh);
+    }
 }
 
 static __maybe_unused void JS_DumpShape(JSRuntime *rt, int i, JSShape *sh)
@@ -6724,7 +6888,7 @@ static void free_object(JSRuntime *rt, JSObject *p)
     js_free_rt(rt, p->prop);
     /* as an optimization we destroy the shape immediately without
        putting it in gc_zero_ref_count_list */
-    js_free_shape(rt, sh);
+    js_free_object_shape(rt, sh); /* Servo (Q65) */
 
     /* fail safe */
     p->shape = NULL;
@@ -7125,6 +7289,8 @@ static void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
             if (sh->proto != NULL) {
                 mark_func(rt, &sh->proto->header);
             }
+            if (sh->parent != NULL) /* Servo (Q65) */
+                mark_func(rt, &sh->parent->header);
         }
         break;
     case JS_GC_OBJ_TYPE_JS_CONTEXT:
@@ -7328,6 +7494,11 @@ static void gc_free_all(JSRuntime *rt)
 
 static void JS_RunGCInternal(JSRuntime *rt, BOOL remove_weak_objects)
 {
+    /* Servo: the ring of shapes holds no references while it runs, and
+       what its shapes kept alive is freed before the weak references are
+       processed (Q65) */
+    js_shape_ring_clear(rt);
+
     if (remove_weak_objects) {
         /* free the weakly referenced object or symbol structures, delete
            the associated Map/Set entries and queue the finalization
@@ -9826,6 +9997,9 @@ static JSProperty *add_property(JSContext *ctx,
         /* try to find an existing shape */
         new_sh = find_hashed_shape_prop(ctx->rt, sh, prop, prop_flags);
         if (new_sh) {
+            /* Servo (Q65) */
+            if (!new_sh->parent && new_sh->prop_count <= JS_SHAPE_CHAIN_MAX)
+                js_shape_reached(ctx->rt, sh, new_sh);
             /* matching shape found: use it */
             /*  the property array may need to be resized */
             if (new_sh->prop_size != sh->prop_size) {
@@ -9839,7 +10013,7 @@ static JSProperty *add_property(JSContext *ctx,
             p->shape = js_dup_shape(new_sh);
             js_free_shape(ctx->rt, sh);
             return &p->prop[new_sh->prop_count - 1];
-        } else if (js_rc(sh)->ref_count != 1) {
+        } else if (js_rc(sh)->ref_count != 1 || sh->parent /* Servo (Q65) */) {
             /* if the shape is shared, clone it */
             new_sh = js_clone_shape(ctx, sh);
             if (!new_sh)
@@ -9847,7 +10021,7 @@ static JSProperty *add_property(JSContext *ctx,
             /* hash the cloned shape */
             new_sh->is_hashed = TRUE;
             js_shape_hash_link(ctx->rt, new_sh);
-            js_free_shape(ctx->rt, p->shape);
+            js_free_object_shape(ctx->rt, p->shape);
             p->shape = new_sh;
         }
     }
@@ -10943,14 +11117,14 @@ static int js_shape_prepare_update(JSContext *ctx, JSObject *p,
 
     sh = p->shape;
     if (sh->is_hashed) {
-        if (js_rc(sh)->ref_count != 1) {
+        if (js_rc(sh)->ref_count != 1 || sh->parent /* Servo (Q65) */) {
             if (pprs)
                 idx = *pprs - get_shape_prop(sh);
             /* clone the shape (the resulting one is no longer hashed) */
             sh = js_clone_shape(ctx, sh);
             if (!sh)
                 return -1;
-            js_free_shape(ctx->rt, p->shape);
+            js_free_object_shape(ctx->rt, p->shape);
             p->shape = sh;
             if (pprs)
                 *pprs = get_shape_prop(sh) + idx;
