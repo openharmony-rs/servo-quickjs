@@ -330,3 +330,105 @@ fn errors_after_a_skipped_lookahead() {
         assert_eq!(outcome, alone, "{tail}");
     }
 }
+
+/// The line and column of a byte offset as QuickJS counts them: lines end at line feeds only, and
+/// a column is a byte that is not a UTF-8 continuation byte.
+fn line_col(source: &[u8], offset: usize) -> (i32, i32) {
+    let before = &source[..offset];
+    let line = before.iter().filter(|&&b| b == b'\n').count() + 1;
+    let start = before
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |i| i + 1);
+    let column = before[start..]
+        .iter()
+        .filter(|&&b| b & 0xc0 != 0x80)
+        .count()
+        + 1;
+    (line as i32, column as i32)
+}
+
+/// Comments of about `width` bytes of `text`, which moves positions across the steps of the
+/// index (Q61).
+fn padding(text: &str, width: usize) -> String {
+    let mut pad = "/*".to_owned();
+    while pad.len() < width {
+        pad.push_str(text);
+    }
+    pad + "*/"
+}
+
+const TEXTS: [&str; 9] = [
+    " ",
+    "\u{e9}",
+    "\u{4e2d}",
+    "\u{1f600}",
+    "\r\n",
+    "\u{2028}",
+    "\u{2029}",
+    "\r",
+    "\t",
+];
+const WIDTHS: [usize; 16] = [
+    0, 1, 7, 8, 9, 63, 64, 65, 127, 128, 129, 255, 256, 257, 511, 513,
+];
+
+/// Positions of run-time errors in nested functions, whose positions are computed after those of
+/// the functions they contain, in a long source with multi-byte characters and line terminators
+/// other than a line feed (Q61).
+#[test]
+fn positions_of_run_time_errors() {
+    let engine = Engine::new();
+    let mut source = String::new();
+    let mut expected = vec![];
+    let mut k = 0;
+    for text in TEXTS {
+        for width in WIDTHS {
+            let pad = padding(text, width);
+            let head =
+                format!("function g{k}(i) {{{pad} if (i) return (function () {{{pad} return ");
+            let inner = source.len() + head.len();
+            let middle = format!("u{k}a; }})();{pad}\nreturn ");
+            let outer = inner + middle.len();
+            source += &format!("{head}{middle}u{k}b; }}\n");
+            expected.push((outer, inner));
+            k += 1;
+        }
+    }
+    let run = format!(
+        "{source}var r = []; for (var k = 0; k < {k}; k++) for (var i = 0; i < 2; i++) \
+         try {{ this['g' + k](i) }} catch (e) {{ r.push(e.stack.match(/compiler.js:(\\d+:\\d+)/)[1]) }} \
+         r.join()"
+    );
+    let bytes = run.as_bytes();
+    let expected: Vec<String> = expected
+        .iter()
+        .flat_map(|&(outer, inner)| [outer, inner])
+        .map(|offset| {
+            let (line, column) = line_col(bytes, offset);
+            format!("{line}:{column}")
+        })
+        .collect();
+    assert_eq!(engine.run(&run), ok(&expected.join(",")));
+}
+
+/// Positions of syntax errors after multi-byte characters and line terminators (Q61).
+#[test]
+fn positions_of_syntax_errors() {
+    let engine = Engine::new();
+    for text in TEXTS {
+        for width in WIDTHS {
+            for prefix in ["", "function f() { return 1 }\n"] {
+                let pad = padding(text, width);
+                let source = format!("{prefix}{pad}{pad}\nlet x = {pad};");
+                let offset = source.len() - 1;
+                let outcome = engine.compile(&source);
+                assert_eq!(
+                    outcome.position,
+                    Some(line_col(source.as_bytes(), offset)),
+                    "{source:?}"
+                );
+            }
+        }
+    }
+}
