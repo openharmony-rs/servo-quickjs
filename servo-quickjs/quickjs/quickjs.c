@@ -26602,6 +26602,413 @@ static void skip_cache_add(JSParseState *s, uint32_t pos, int tok, BOOL lf, int 
     e->flags = lf | (mode << SKIP_ENTRY_MODE_SHIFT);
 }
 
+/* Servo: the end of the string literal whose text starts at 'p', as js_parse_string()
+   reads it outside templates, or NULL where it would fail or the escape depends on
+   strict mode (Q63) */
+static const uint8_t *skip_string_fast(JSParseState *s, const uint8_t *p, int sep)
+{
+    const uint8_t *p1;
+    uint32_t c;
+    int ret;
+
+    for (;;) {
+        if (p >= s->buf_end)
+            return NULL;
+        c = *p++;
+        if (c == sep)
+            return p;
+        if (c == '\n' || c == '\r')
+            return NULL;
+        if (c == '\\') {
+            c = *p;
+            switch (c) {
+            case '\0':
+                if (p >= s->buf_end)
+                    return NULL;
+                p++;
+                break;
+            case '\'':
+            case '\"':
+            case '\\':
+            case '\n':
+                p++;
+                break;
+            case '\r':
+                if (p[1] == '\n')
+                    p++;
+                p++;
+                break;
+            default:
+                if (c >= '0' && c <= '9') {
+                    if (c != '0' || (p[1] >= '0' && p[1] <= '9'))
+                        return NULL;
+                    p++;
+                } else if (c >= 0x80) {
+                    return NULL;
+                } else {
+                    p1 = p;
+                    ret = lre_parse_escape(&p1, TRUE);
+                    if (ret == -1)
+                        return NULL;
+                    p = ret < 0 ? p + 1 : p1;
+                }
+                break;
+            }
+        } else if (c >= 0x80) {
+            c = unicode_from_utf8(p - 1, UTF8_CHAR_LEN_MAX, &p1);
+            if (c > 0x10FFFF)
+                return NULL;
+            p = p1;
+        }
+    }
+}
+
+/* Servo: the end of the template part that starts at 'p', as js_parse_template_part()
+   reads it, or NULL where it would fail; *psubst: whether a substitution follows (Q63) */
+static const uint8_t *skip_template_part_fast(JSParseState *s, const uint8_t *p, BOOL *psubst)
+{
+    const uint8_t *p1;
+    uint32_t c;
+
+    for (;;) {
+        if (p >= s->buf_end)
+            return NULL;
+        c = *p++;
+        if (c == '`') {
+            *psubst = FALSE;
+            return p;
+        }
+        if (c == '$' && *p == '{') {
+            *psubst = TRUE;
+            return p + 1;
+        }
+        if (c == '\\') {
+            if (p >= s->buf_end)
+                return NULL;
+            c = *p++;
+        }
+        if (c == '\r' && *p == '\n')
+            p++;
+        if (c >= 0x80) {
+            c = unicode_from_utf8(p - 1, UTF8_CHAR_LEN_MAX, &p1);
+            if (c > 0x10FFFF)
+                return NULL;
+            p = p1;
+        }
+    }
+}
+
+/* Servo: whether the full scan takes a '/' after the ASCII identifier 'p' as the start
+   of a regexp: after keywords other than null, true, false and this, and after 'of' and
+   'yield' (Q63) */
+static BOOL ident_allows_regexp(JSParseState *s, const uint8_t *p, size_t len, int mode)
+{
+    JSAtom atom;
+    BOOL ret;
+
+    atom = __JS_FindAtom(s->ctx->rt, (const char *)p, len, JS_ATOM_TYPE_STRING);
+    if (atom == JS_ATOM_NULL)
+        return FALSE;
+    if (atom <= JS_ATOM_LAST_KEYWORD ||
+        (atom <= JS_ATOM_LAST_STRICT_KEYWORD && (mode & 1)) ||
+        (atom == JS_ATOM_yield && (mode & 2)) ||
+        (atom == JS_ATOM_await && (mode & 4))) {
+        ret = !(atom == JS_ATOM_null || atom == JS_ATOM_true || atom == JS_ATOM_false ||
+                atom == JS_ATOM_this);
+    } else {
+        ret = atom == JS_ATOM_of || atom == JS_ATOM_yield;
+    }
+    JS_FreeAtom(s->ctx, atom);
+    return ret;
+}
+
+/* Servo: the scan of js_parse_skip_parens_token() from the bracket of the current
+   token to the closing one, without making tokens (atoms, strings, numbers): it reads
+   ASCII identifiers, punctuators, decimal numbers, strings, templates, comments and
+   divisions as next_token() does, and gives up at anything else (regexps, other
+   numbers, other characters, the end of the source), which the full scan then reads
+   (Q63). Returns the closing bracket, or NULL; *pbits as the full scan computes them.
+   Brackets it closes are cached when the token after them is a punctuator. */
+static const uint8_t *js_parse_skip_parens_fast(JSParseState *s, int *pbits, int mode,
+                                                BOOL use_cache)
+{
+    char *state = s->skip->state;
+    uint32_t *open_pos = s->skip->open_pos, closed_pos = 0;
+    uint8_t *level_bits = s->skip->level_bits;
+    size_t level = 0;
+    const uint8_t *p = s->token.ptr, *p1, *closed_ptr = NULL, *ident = NULL;
+    int c, tok, bits = 0, closed_bits = 0;
+    /* what the last token makes of a '/': a regexp (0), a division (1), or as
+       ident_allows_regexp() says (2) */
+    int last = 0, kind;
+    size_t ident_len = 0;
+    BOOL subst, tmpl;
+
+    level_bits[level] = 0;
+    state[level++] = 0;
+    for (;;) {
+        const uint8_t *tok_ptr = p;
+        c = *p;
+        tok = 0; /* the token, for the cache, or 0 */
+        kind = 0;
+        tmpl = FALSE;
+        switch (c) {
+        case ' ':
+        case '\t':
+        case '\n':
+        case '\r':
+        case '\f':
+        case '\v':
+            p++;
+            continue;
+        case '/':
+            if (p[1] == '/') {
+                for (p += 2; *p != '\n' && *p != '\r'; p++) {
+                    if (*p >= 0x80 || (*p == '\0' && p >= s->buf_end))
+                        return NULL;
+                }
+                continue;
+            }
+            if (p[1] == '*') {
+                for (p += 2; !(p[0] == '*' && p[1] == '/'); p++) {
+                    if (*p == '\0' && p >= s->buf_end)
+                        return NULL;
+                }
+                p += 2;
+                continue;
+            }
+            if (last == 0 || (last == 2 && ident_allows_regexp(s, ident, ident_len, mode)))
+                return NULL;
+            if (p[1] == '=') {
+                p += 2;
+            } else {
+                tok = c;
+                p++;
+            }
+            break;
+        case '`':
+            p = skip_template_part_fast(s, p + 1, &subst);
+            if (!p)
+                return NULL;
+            if (subst) {
+                if (level >= SKIP_LEVELS)
+                    return NULL;
+                level_bits[level] = 0;
+                state[level++] = '`';
+            }
+            break;
+        case '(':
+        case '[':
+        case '{':
+            if (level >= SKIP_LEVELS)
+                return NULL;
+            open_pos[level] = p - s->buf_start;
+            level_bits[level] = 0;
+            state[level++] = c;
+            tok = c;
+            p++;
+            break;
+        case '}':
+            if (state[level - 1] == '`') {
+                tmpl = TRUE;
+                tok = c;
+                p++;
+                break;
+            }
+            /* fall through */
+        case ')':
+        case ']':
+            if (state[level - 1] != (c == ')' ? '(' : c == ']' ? '[' : '{'))
+                return NULL;
+            tok = c;
+            kind = 1;
+            p++;
+            break;
+        case ';':
+            if (level == 2)
+                bits |= SKIP_HAS_SEMI;
+            level_bits[level - 1] |= SKIP_HAS_SEMI;
+            tok = c;
+            p++;
+            break;
+        case ',':
+        case ':':
+        case '~':
+            tok = c;
+            p++;
+            break;
+        case '.':
+            if (p[1] == '.' && p[2] == '.') {
+                if (level == 2)
+                    bits |= SKIP_HAS_ELLIPSIS;
+                level_bits[level - 1] |= SKIP_HAS_ELLIPSIS;
+                p += 3;
+                break;
+            }
+            if (p[1] >= '0' && p[1] <= '9')
+                return NULL;
+            tok = c;
+            p++;
+            break;
+        case '=':
+            if (p[1] == '=') {
+                p += 2 + (p[2] == '=');
+            } else if (p[1] == '>') {
+                tok = TOK_ARROW;
+                p += 2;
+            } else {
+                bits |= SKIP_HAS_ASSIGNMENT;
+                level_bits[level - 1] |= SKIP_HAS_ASSIGNMENT;
+                tok = c;
+                p++;
+            }
+            break;
+        case '!':
+            if (p[1] == '=')
+                p += 2 + (p[2] == '=');
+            else
+                tok = *p++;
+            break;
+        case '<':
+            if (p[1] == '=')
+                p += 2;
+            else if (p[1] == '<')
+                p += 2 + (p[2] == '=');
+            else if (p[1] == '!' && p[2] == '-' && p[3] == '-')
+                return NULL;
+            else
+                tok = *p++;
+            break;
+        case '>':
+            if (p[1] == '=')
+                p += 2;
+            else if (p[1] == '>' && p[2] == '>')
+                p += 3 + (p[3] == '=');
+            else if (p[1] == '>')
+                p += 2 + (p[2] == '=');
+            else
+                tok = *p++;
+            break;
+        case '-':
+            if (p[1] == '-' && p[2] == '>')
+                return NULL;
+            /* fall through */
+        case '+':
+        case '&':
+        case '|':
+            if (p[1] == '=') {
+                p += 2;
+            } else if (p[1] == c) {
+                kind = c == '+' || c == '-';
+                p += 2 + ((c == '&' || c == '|') && p[2] == '=');
+            } else {
+                tok = *p++;
+            }
+            break;
+        case '*':
+            if (p[1] == '=')
+                p += 2;
+            else if (p[1] == '*')
+                p += 2 + (p[2] == '=');
+            else
+                tok = *p++;
+            break;
+        case '%':
+        case '^':
+            if (p[1] == '=')
+                p += 2;
+            else
+                tok = *p++;
+            break;
+        case '?':
+            if (p[1] == '?')
+                p += 2 + (p[2] == '=');
+            else if (p[1] == '.' && !(p[2] >= '0' && p[2] <= '9'))
+                p += 2;
+            else
+                tok = *p++;
+            break;
+        case '\'':
+        case '\"':
+            p = skip_string_fast(s, p + 1, c);
+            if (!p)
+                return NULL;
+            kind = 1;
+            break;
+        case '0': case '1': case '2': case '3': case '4':
+        case '5': case '6': case '7': case '8': case '9':
+            if (c == '0') {
+                p++;
+            } else {
+                while (*p >= '0' && *p <= '9')
+                    p++;
+            }
+            if (*p == '.') {
+                if (!(p[1] >= '0' && p[1] <= '9'))
+                    return NULL;
+                for (p++; *p >= '0' && *p <= '9'; p++)
+                    continue;
+            }
+            c = *p;
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                c == '_' || c == '$' || c == '.' || c == '\\' || c >= 0x80)
+                return NULL;
+            kind = 1;
+            break;
+        default:
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$'))
+                return NULL;
+            for (p1 = p + 1;; p1++) {
+                c = *p1;
+                if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                      c == '_' || c == '$'))
+                    break;
+            }
+            if (c == '\\' || c >= 0x80)
+                return NULL;
+            if (p1 - p == 2 && p[0] == 'i' && p[1] == 'n')
+                tok = TOK_IN;
+            else if (p1 - p == 2 && p[0] == 'o' && p[1] == 'f')
+                tok = TOK_OF;
+            ident = p;
+            ident_len = p1 - p;
+            kind = 2;
+            p = p1;
+            break;
+        }
+        if (closed_ptr) {
+            if (tok && use_cache && tok_ptr - s->buf_start - closed_pos >= SKIP_CACHE_MIN_SPAN) {
+                skip_cache_add(s, closed_pos, tok, has_lf_in_range(closed_ptr, tok_ptr),
+                               closed_bits, mode);
+            }
+            closed_ptr = NULL;
+        }
+        last = kind;
+        if (tmpl) {
+            level--;
+            level_bits[level - 1] |= level_bits[level] & SKIP_HAS_ASSIGNMENT;
+            p = skip_template_part_fast(s, p, &subst);
+            if (!p)
+                return NULL;
+            if (subst) {
+                level_bits[level] = 0;
+                state[level++] = '`';
+            }
+        } else if (tok == ')' || tok == ']' || tok == '}') {
+            level--;
+            level_bits[level - 1] |= level_bits[level] & SKIP_HAS_ASSIGNMENT;
+            if (level <= 1) {
+                *pbits = bits;
+                return tok_ptr;
+            }
+            /* the token that follows can open a bracket at this level */
+            closed_pos = open_pos[level];
+            closed_bits = level_bits[level];
+            closed_ptr = tok_ptr;
+        }
+    }
+}
+
 /* XXX: improve speed with early bailout */
 /* XXX: no longer works if regexps are present. Could use previous
    regexp parsing heuristics to handle most cases */
@@ -26649,8 +27056,8 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, BOOL no_line_
     }
 
     use_cache = s->skip && s->buf_end - s->buf_start < UINT32_MAX;
+    mode = js_parse_keyword_mode(s);
     if (use_cache) {
-        mode = js_parse_keyword_mode(s);
         e = skip_cache_find(s, s->token.ptr - s->buf_start, mode);
         if (e) {
             if (pbits)
@@ -26658,6 +27065,24 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, BOOL no_line_
             if (no_line_terminator && (e->flags & SKIP_ENTRY_LF))
                 return '\n';
             return e->tok;
+        }
+    }
+
+    /* Servo (Q63) */
+    if (s->skip && (s->token.val == '(' || s->token.val == '[' || s->token.val == '{')) {
+        const uint8_t *close_ptr = js_parse_skip_parens_fast(s, &bits, mode, use_cache);
+        if (close_ptr) {
+            js_parse_get_pos(s, &pos);
+            s->buf_ptr = close_ptr + 1;
+            if (!next_token(s)) {
+                tok = token_is_pseudo_keyword(s, JS_ATOM_of) ? TOK_OF : s->token.val;
+                if (use_cache && s->token.ptr - s->buf_start - (pos.ptr - s->buf_start) >= SKIP_CACHE_MIN_SPAN)
+                    skip_cache_add(s, pos.ptr - s->buf_start, tok,
+                                   has_lf_in_range(close_ptr, s->token.ptr), bits, mode);
+                if (no_line_terminator && has_lf_in_range(close_ptr, s->token.ptr))
+                    tok = '\n';
+            }
+            goto done;
         }
     }
 
