@@ -174,7 +174,7 @@ pub(crate) unsafe fn Compile1(
         return ptr::null_mut();
     }
     new_script(cx, options, result, units(srcBuf));
-    cx.adopt(result).asBits_ as usize as *mut root::JSScript
+    cx.adopt(result).to_qjs().ptr() as *mut root::JSScript
 }
 
 pub(crate) unsafe fn JS_ExecuteScript(
@@ -259,7 +259,7 @@ pub(crate) unsafe fn Compile(
         return ptr::null_mut();
     }
     new_script(cx, options, result, text.as_bytes());
-    cx.adopt(result).asBits_ as usize as *mut root::JSScript
+    cx.adopt(result).to_qjs().ptr() as *mut root::JSScript
 }
 
 pub(crate) unsafe fn JS_ExecuteScript1(

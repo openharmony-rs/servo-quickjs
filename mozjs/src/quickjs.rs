@@ -229,7 +229,7 @@ pub fn autorelease_pool_len() -> usize {
 }
 
 /// Bytes occupied by the values kept alive by the autorelease pool:
-/// `autorelease_pool_len() * size_of::<JSValue>()` (16 bytes on 64-bit).
+/// `autorelease_pool_len() * size_of::<JSValue>()` (8 bytes NaN-boxed, else 16).
 pub fn autorelease_pool_size() -> usize {
     autorelease_pool_len() * std::mem::size_of::<sys::JSValue>()
 }

@@ -5,18 +5,6 @@ fn main() {
     let version = std::fs::read_to_string(dir.join("VERSION")).unwrap();
     let mut build = cc::Build::new();
     build
-        .files(
-            [
-                "quickjs.c",
-                "dtoa.c",
-                "libregexp.c",
-                "libunicode.c",
-                "cutils.c",
-            ]
-            .iter()
-            .map(|f| dir.join(f)),
-        )
-        .file("src/static_wrappers.c")
         .include(dir)
         .define("_GNU_SOURCE", None)
         .define("CONFIG_VERSION", format!("\"{}\"", version.trim()).as_str())
@@ -54,7 +42,52 @@ fn main() {
     if std::env::var_os("CARGO_FEATURE_ROPE_STRESS").is_some() {
         build.define("CONFIG_ROPE_STRESS", None);
     }
-    build.compile("quickjs");
+    // `src/lib.rs` defines `JSValue` in the representation the header selects for this target.
+    println!("cargo:rustc-check-cfg=cfg(qjs_nan_boxing)");
+    if nan_boxing(&build) {
+        println!("cargo:rustc-cfg=qjs_nan_boxing");
+        // `DEP_QUICKJS_NAN_BOXING` for mozjs's build script.
+        println!("cargo:nan_boxing=1");
+        // `src/jsvalue_layout.c` compares the answer with the header as compiled.
+        build.define("SERVO_QUICKJS_NAN_BOXING", None);
+    }
+    build
+        .files(
+            [
+                "quickjs.c",
+                "dtoa.c",
+                "libregexp.c",
+                "libunicode.c",
+                "cutils.c",
+            ]
+            .iter()
+            .map(|f| dir.join(f)),
+        )
+        .file("src/static_wrappers.c")
+        .file("src/jsvalue_layout.c")
+        .compile("quickjs");
     println!("cargo:rerun-if-changed=quickjs");
     println!("cargo:rerun-if-changed=src/static_wrappers.c");
+    println!("cargo:rerun-if-changed=src/jsvalue_layout.c");
+}
+
+/// Whether `quickjs.h` defines `JS_NAN_BOXING` with the build's target, flags and defines.
+fn nan_boxing(build: &cc::Build) -> bool {
+    let probe = Path::new(&std::env::var("OUT_DIR").unwrap()).join("nan_boxing_probe.c");
+    std::fs::write(
+        &probe,
+        "#include \"quickjs.h\"\n#ifdef JS_NAN_BOXING\nservo_quickjs_nan_boxing\n#else\nservo_quickjs_wide_jsvalue\n#endif\n",
+    )
+    .unwrap();
+    let expanded = build.clone().file(&probe).expand();
+    let expanded = String::from_utf8_lossy(&expanded);
+    let found = |marker| expanded.lines().any(|line| line.trim() == marker);
+    match (
+        found("servo_quickjs_nan_boxing"),
+        found("servo_quickjs_wide_jsvalue"),
+    ) {
+        (true, false) => true,
+        (false, true) => false,
+        _ => panic!("the preprocessor did not say which JSValue quickjs.h selects (CFLAGS?)"),
+    }
 }

@@ -22,7 +22,7 @@ use super::{obj_val, val_obj, Cx, RealmData};
 use crate::sys::jsapi as root;
 #[cfg(qjs_lazy_binding)]
 use crate::sys::jsval::PrivateValue;
-use crate::sys::jsval::{JSVal, TAG_MAGIC};
+use crate::sys::jsval::{JSVal, MagicValue};
 
 /// Per-object state of objects whose class is a SpiderMonkey `JSClass`.
 pub(crate) struct ObjectData {
@@ -462,10 +462,7 @@ pub(crate) unsafe fn call_native(
     vp[0] = JSVal::from_qjs(func_obj);
     // Ropes are flattened (and the flat copies pooled) so Rust never sees them.
     let this = if constructing {
-        Some(JSVal {
-            asBits_: root::JSWhyMagic::JS_IS_CONSTRUCTING as u64,
-            tag: TAG_MAGIC,
-        })
+        Some(MagicValue(root::JSWhyMagic::JS_IS_CONSTRUCTING as u32))
     } else {
         cx.flatten(this_val)
     };

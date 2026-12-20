@@ -7,46 +7,176 @@
 )]
 
 #[cfg(not(target_pointer_width = "64"))]
-compile_error!("bindings.rs assumes the 64-bit struct JSValue representation");
+compile_error!("the JSValue representations here are those of 64-bit targets");
 
 include!("bindings.rs");
 
-/// Rust equivalents of the `JS_MKVAL`/`JS_VALUE_GET_*` macros for the 64-bit representation.
+/// QuickJS's `JSValue`, in the representation `quickjs.h` selects for the target (`build.rs` asks
+/// the preprocessor). With `JS_NAN_BOXING` it is one 64-bit word: the top 17 bits are the tag and
+/// the low 47 bits a pointer or a 32-bit payload, and a double is stored as its bits minus
+/// `JS_FLOAT64_ADDEND`, which gives it a tag outside the others. Otherwise it is a payload and a
+/// tag, 16 bytes. Only the methods below depend on the representation.
+#[cfg(qjs_nan_boxing)]
+#[repr(transparent)]
+#[derive(Copy, Clone)]
+pub struct JSValue(u64);
+
+#[cfg(not(qjs_nan_boxing))]
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct JSValue {
+    u: u64,
+    tag: i64,
+}
+
+#[cfg(qjs_nan_boxing)]
+pub const JS_NAN_BOX_TAG_SHIFT: u32 = 47;
+/// `JS_FLOAT64_ADDEND`: a double's bits are stored minus this, so that the tags of the other
+/// values are the quiet NaNs it never stores.
+#[cfg(qjs_nan_boxing)]
+const FLOAT64_ADDEND: u64 = 0x7ff8000000000000 + ((-JS_TAG_FIRST as u64) << JS_NAN_BOX_TAG_SHIFT);
+#[cfg(qjs_nan_boxing)]
+const PTR_MASK: u64 = (1 << JS_NAN_BOX_TAG_SHIFT) - 1;
+
+/// Rust equivalents of the `JS_MKVAL`/`JS_VALUE_GET_*` macros.
 impl JSValue {
+    #[cfg(qjs_nan_boxing)]
+    pub const fn mkval(tag: i32, val: i32) -> JSValue {
+        JSValue(((tag as u64) << JS_NAN_BOX_TAG_SHIFT) | val as u32 as u64)
+    }
+
+    #[cfg(not(qjs_nan_boxing))]
     pub const fn mkval(tag: i32, val: i32) -> JSValue {
         JSValue {
-            u: JSValueUnion {
-                uint64: val as u32 as u64,
-            },
+            u: val as u32 as u64,
             tag: tag as i64,
         }
     }
 
+    #[cfg(qjs_nan_boxing)]
+    #[inline(always)]
+    pub fn mkptr(tag: i32, ptr: *mut ::std::os::raw::c_void) -> JSValue {
+        debug_assert!(
+            (ptr as u64 & !PTR_MASK) == 0,
+            "{ptr:p} does not fit in a NaN-boxed value"
+        );
+        JSValue(((tag as u64) << JS_NAN_BOX_TAG_SHIFT) | ptr as u64)
+    }
+
+    #[cfg(not(qjs_nan_boxing))]
+    #[inline(always)]
     pub fn mkptr(tag: i32, ptr: *mut ::std::os::raw::c_void) -> JSValue {
         JSValue {
-            u: JSValueUnion { ptr },
+            u: ptr as u64,
             tag: tag as i64,
         }
     }
 
+    /// `__JS_NewFloat64`: every NaN becomes the canonical one, as NaN boxing stores no other.
+    #[cfg(qjs_nan_boxing)]
+    #[inline(always)]
+    pub fn float(d: f64) -> JSValue {
+        if d.is_nan() {
+            JS_NAN
+        } else {
+            JSValue(d.to_bits().wrapping_sub(FLOAT64_ADDEND))
+        }
+    }
+
+    #[cfg(not(qjs_nan_boxing))]
+    #[inline(always)]
+    pub fn float(d: f64) -> JSValue {
+        if d.is_nan() {
+            JS_NAN
+        } else {
+            JSValue {
+                u: d.to_bits(),
+                tag: JS_TAG_FLOAT64 as i64,
+            }
+        }
+    }
+
+    /// `JS_VALUE_GET_NORM_TAG`: the tag, `JS_TAG_FLOAT64` for every double.
+    #[cfg(qjs_nan_boxing)]
+    #[inline(always)]
+    pub const fn tag(&self) -> i32 {
+        let tag = ((self.0 as i64) >> JS_NAN_BOX_TAG_SHIFT) as i32;
+        if tag.wrapping_sub(JS_TAG_FIRST) as u32 >= (JS_TAG_FLOAT64 - JS_TAG_FIRST) as u32 {
+            JS_TAG_FLOAT64
+        } else {
+            tag
+        }
+    }
+
+    #[cfg(not(qjs_nan_boxing))]
+    #[inline(always)]
     pub const fn tag(&self) -> i32 {
         self.tag as i32
     }
 
+    #[cfg(qjs_nan_boxing)]
+    #[inline(always)]
     pub fn int(&self) -> i32 {
-        unsafe { self.u.uint64 as i32 }
+        self.0 as i32
     }
 
+    #[cfg(not(qjs_nan_boxing))]
+    #[inline(always)]
+    pub fn int(&self) -> i32 {
+        self.u as i32
+    }
+
+    #[cfg(qjs_nan_boxing)]
+    #[inline(always)]
     pub fn float64(&self) -> f64 {
-        unsafe { self.u.float64 }
+        f64::from_bits(self.0.wrapping_add(FLOAT64_ADDEND))
     }
 
+    #[cfg(not(qjs_nan_boxing))]
+    #[inline(always)]
+    pub fn float64(&self) -> f64 {
+        f64::from_bits(self.u)
+    }
+
+    #[cfg(qjs_nan_boxing)]
+    #[inline(always)]
     pub fn ptr(&self) -> *mut ::std::os::raw::c_void {
-        unsafe { self.u.ptr }
+        (self.0 & PTR_MASK) as *mut _
     }
 
+    #[cfg(not(qjs_nan_boxing))]
+    #[inline(always)]
+    pub fn ptr(&self) -> *mut ::std::os::raw::c_void {
+        self.u as *mut _
+    }
+
+    /// `JS_VALUE_HAS_REF_COUNT`.
+    #[cfg(qjs_nan_boxing)]
+    #[inline(always)]
+    pub fn has_ref_count(&self) -> bool {
+        (((self.0 as i64) >> JS_NAN_BOX_TAG_SHIFT) as u32) >= (JS_TAG_FIRST as u32)
+    }
+
+    #[cfg(not(qjs_nan_boxing))]
+    #[inline(always)]
     pub fn has_ref_count(&self) -> bool {
         (self.tag as i32 as u32) >= (JS_TAG_FIRST as u32)
+    }
+}
+
+impl Default for JSValue {
+    fn default() -> JSValue {
+        JSValue::mkval(JS_TAG_INT, 0)
+    }
+}
+
+impl ::std::fmt::Debug for JSValue {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self.tag() {
+            JS_TAG_FLOAT64 => write!(f, "JSValue(float64 {})", self.float64()),
+            tag if self.has_ref_count() => write!(f, "JSValue(tag {tag}, {:p})", self.ptr()),
+            tag => write!(f, "JSValue(tag {tag}, {})", self.int()),
+        }
     }
 }
 
@@ -156,3 +286,12 @@ pub const JS_FALSE: JSValue = JSValue::mkval(JS_TAG_BOOL, 0);
 pub const JS_TRUE: JSValue = JSValue::mkval(JS_TAG_BOOL, 1);
 pub const JS_EXCEPTION: JSValue = JSValue::mkval(JS_TAG_EXCEPTION, 0);
 pub const JS_UNINITIALIZED: JSValue = JSValue::mkval(JS_TAG_UNINITIALIZED, 0);
+/// `JS_NAN`, the only NaN a value holds. With NaN boxing it is the negative quiet NaN: the positive
+/// ones are the tags of the other values.
+#[cfg(qjs_nan_boxing)]
+pub const JS_NAN: JSValue = JSValue(0xfff8000000000000u64.wrapping_sub(FLOAT64_ADDEND));
+#[cfg(not(qjs_nan_boxing))]
+pub const JS_NAN: JSValue = JSValue {
+    u: 0x7ff8000000000000,
+    tag: JS_TAG_FLOAT64 as i64,
+};

@@ -2,8 +2,10 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-//! `JS::Value` on QuickJS: the 64-bit QuickJS representation (`asBits_` = payload, `tag` = QuickJS
-//! tag), layout-compatible with `servo_quickjs::JSValue`.
+//! `JS::Value` on QuickJS: a QuickJS `JSValue`, in the representation `servo_quickjs` uses for the
+//! target (`servo-quickjs/src/lib.rs`): SpiderMonkey's 64 bits (`asBits_`) when NaN-boxed,
+//! otherwise payload (`asBits_`) and tag. Everything here goes through `servo_quickjs::JSValue`'s
+//! accessors.
 //!
 //! Values visible to Rust never carry `JS_TAG_STRING_ROPE`; the shim flattens ropes when values
 //! cross into Rust.
@@ -27,36 +29,44 @@ pub type JSVal = Value;
 
 /// Tag of values that carry a Rust pointer (`PrivateValue`). QuickJS only uses it internally for
 /// catch offsets on its own stack, so it never meets these values.
-pub(crate) const TAG_PRIVATE: i64 = q::JS_TAG_CATCH_OFFSET as i64;
+pub(crate) const TAG_PRIVATE: i32 = q::JS_TAG_CATCH_OFFSET;
 /// SpiderMonkey's magic values, with the `JSWhyMagic` reason as payload.
-pub(crate) const TAG_MAGIC: i64 = q::JS_TAG_UNINITIALIZED as i64;
+pub(crate) const TAG_MAGIC: i32 = q::JS_TAG_UNINITIALIZED;
+
+pub(crate) const NULL_VALUE: JSVal = JSVal::from_qjs_unchecked(q::JS_NULL);
+pub(crate) const UNDEFINED_VALUE: JSVal = JSVal::from_qjs_unchecked(q::JS_UNDEFINED);
+pub(crate) const TRUE_VALUE: JSVal = JSVal::from_qjs_unchecked(q::JS_TRUE);
+pub(crate) const FALSE_VALUE: JSVal = JSVal::from_qjs_unchecked(q::JS_FALSE);
 
 #[inline(always)]
-const fn mkval(tag: i32, bits: u64) -> JSVal {
-    Value {
-        asBits_: bits,
-        tag: tag as i64,
-    }
+const fn mkval(tag: i32, val: i32) -> JSVal {
+    JSVal::from_qjs_unchecked(q::JSValue::mkval(tag, val))
+}
+
+#[inline(always)]
+fn mkptr(tag: i32, ptr: *const c_void) -> JSVal {
+    JSVal::from_qjs_unchecked(q::JSValue::mkptr(tag, ptr as *mut c_void))
 }
 
 #[inline(always)]
 pub fn NullValue() -> JSVal {
-    mkval(q::JS_TAG_NULL, 0)
+    NULL_VALUE
 }
 
 #[inline(always)]
 pub fn UndefinedValue() -> JSVal {
-    mkval(q::JS_TAG_UNDEFINED, 0)
+    UNDEFINED_VALUE
 }
 
 #[inline(always)]
 pub fn Int32Value(i: i32) -> JSVal {
-    mkval(q::JS_TAG_INT, i as u32 as u64)
+    mkval(q::JS_TAG_INT, i)
 }
 
+/// A NaN becomes the canonical NaN, as in SpiderMonkey.
 #[inline(always)]
 pub fn DoubleValue(f: f64) -> JSVal {
-    mkval(q::JS_TAG_FLOAT64, f.to_bits())
+    JSVal::from_qjs_unchecked(q::JSValue::float(f))
 }
 
 #[inline(always)]
@@ -70,18 +80,18 @@ pub fn UInt32Value(ui: u32) -> JSVal {
 
 #[inline(always)]
 pub fn StringValue(s: &JSString) -> JSVal {
-    mkval(q::JS_TAG_STRING, s as *const JSString as usize as u64)
+    mkptr(q::JS_TAG_STRING, s as *const JSString as *const c_void)
 }
 
 #[inline(always)]
 pub fn BooleanValue(b: bool) -> JSVal {
-    mkval(q::JS_TAG_BOOL, b as u64)
+    mkval(q::JS_TAG_BOOL, b as i32)
 }
 
 #[inline(always)]
 pub fn ObjectValue(o: *mut JSObject) -> JSVal {
     assert!(!o.is_null());
-    mkval(q::JS_TAG_OBJECT, o as usize as u64)
+    mkptr(q::JS_TAG_OBJECT, o as *const c_void)
 }
 
 #[inline(always)]
@@ -95,20 +105,24 @@ pub fn ObjectOrNullValue(o: *mut JSObject) -> JSVal {
 
 #[inline(always)]
 pub fn SymbolValue(s: &Symbol) -> JSVal {
-    mkval(q::JS_TAG_SYMBOL, s as *const Symbol as usize as u64)
+    mkptr(q::JS_TAG_SYMBOL, s as *const Symbol as *const c_void)
 }
 
 #[inline(always)]
 pub fn BigIntValue(s: &BigInt) -> JSVal {
-    mkval(q::JS_TAG_BIG_INT, s as *const BigInt as usize as u64)
+    mkptr(q::JS_TAG_BIG_INT, s as *const BigInt as *const c_void)
 }
 
+/// A pointer, or an integer that fits in one: NaN-boxed values have 47 bits for it.
 #[inline(always)]
 pub fn PrivateValue(o: *const c_void) -> JSVal {
-    Value {
-        asBits_: o as usize as u64,
-        tag: TAG_PRIVATE,
-    }
+    mkptr(TAG_PRIVATE, o)
+}
+
+/// A SpiderMonkey magic value with its reason.
+#[inline(always)]
+pub(crate) fn MagicValue(why: u32) -> JSVal {
+    mkval(TAG_MAGIC, why as i32)
 }
 
 impl JSVal {
@@ -118,9 +132,10 @@ impl JSVal {
         self.asBits_
     }
 
+    /// The QuickJS tag, `JS_TAG_FLOAT64` for every double.
     #[inline(always)]
     fn qtag(&self) -> i32 {
-        self.tag as i32
+        self.to_qjs().tag()
     }
 
     #[inline(always)]
@@ -180,7 +195,7 @@ impl JSVal {
 
     #[inline(always)]
     pub fn is_magic(&self) -> bool {
-        self.tag == TAG_MAGIC
+        self.qtag() == TAG_MAGIC
     }
 
     #[inline(always)]
@@ -196,25 +211,25 @@ impl JSVal {
     /// Whether the value holds a QuickJS reference count (SpiderMonkey: a GC thing).
     #[inline(always)]
     pub fn is_gcthing(&self) -> bool {
-        (self.qtag() as u32) >= (q::JS_TAG_FIRST as u32)
+        self.to_qjs().has_ref_count()
     }
 
     #[inline(always)]
     pub fn to_boolean(&self) -> bool {
         assert!(self.is_boolean());
-        self.asBits_ != 0
+        self.to_qjs().int() != 0
     }
 
     #[inline(always)]
     pub fn to_int32(&self) -> i32 {
         assert!(self.is_int32());
-        self.asBits_ as u32 as i32
+        self.to_qjs().int()
     }
 
     #[inline(always)]
     pub fn to_double(&self) -> f64 {
         assert!(self.is_double());
-        f64::from_bits(self.asBits_)
+        self.to_qjs().float64()
     }
 
     #[inline(always)]
@@ -230,13 +245,13 @@ impl JSVal {
     #[inline(always)]
     pub fn to_string(&self) -> *mut JSString {
         assert!(self.qtag() == q::JS_TAG_STRING, "not a flat string");
-        self.asBits_ as usize as *mut JSString
+        self.to_qjs().ptr() as *mut JSString
     }
 
     #[inline(always)]
     pub fn to_object(&self) -> *mut JSObject {
         assert!(self.is_object());
-        self.asBits_ as usize as *mut JSObject
+        self.to_qjs().ptr() as *mut JSObject
     }
 
     #[inline(always)]
@@ -252,7 +267,7 @@ impl JSVal {
     #[inline(always)]
     pub fn to_symbol(&self) -> *mut Symbol {
         assert!(self.is_symbol());
-        self.asBits_ as usize as *mut Symbol
+        self.to_qjs().ptr() as *mut Symbol
     }
 
     #[inline(always)]
@@ -261,19 +276,19 @@ impl JSVal {
             self.qtag() == q::JS_TAG_BIG_INT,
             "short BigInts have no heap representation"
         );
-        self.asBits_ as usize as *mut BigInt
+        self.to_qjs().ptr() as *mut BigInt
     }
 
     #[inline(always)]
     pub fn to_private(&self) -> *const c_void {
-        assert!(self.tag == TAG_PRIVATE);
-        self.asBits_ as usize as *const c_void
+        assert!(self.qtag() == TAG_PRIVATE);
+        self.to_qjs().ptr()
     }
 
     #[inline(always)]
     pub fn to_gcthing(&self) -> *mut c_void {
         assert!(self.is_gcthing());
-        self.asBits_ as usize as *mut c_void
+        self.to_qjs().ptr()
     }
 
     #[inline(always)]
@@ -297,7 +312,7 @@ impl JSVal {
 
     /// The same value as a `servo_quickjs::JSValue` (no reference count change).
     #[inline(always)]
-    pub fn to_qjs(self) -> q::JSValue {
+    pub const fn to_qjs(self) -> q::JSValue {
         unsafe { std::mem::transmute::<JSVal, q::JSValue>(self) }
     }
 
@@ -308,6 +323,11 @@ impl JSVal {
         if cfg!(any(debug_assertions, feature = "rope-stress")) {
             assert!(v.tag() != q::JS_TAG_STRING_ROPE, "a rope reached Rust");
         }
+        Self::from_qjs_unchecked(v)
+    }
+
+    #[inline(always)]
+    const fn from_qjs_unchecked(v: q::JSValue) -> JSVal {
         unsafe { std::mem::transmute::<q::JSValue, JSVal>(v) }
     }
 }
