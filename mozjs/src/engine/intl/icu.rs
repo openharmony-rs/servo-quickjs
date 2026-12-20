@@ -467,6 +467,7 @@ impl NumberFormat {
     }
 
     pub fn format(&self, x: f64) -> Option<Vec<u16>> {
+        let x = unsigned_nan(x);
         with_buffer(|buf, cap, err| unsafe {
             unum_formatDouble(self.0, x, buf, cap, ptr::null_mut(), err)
         })
@@ -489,11 +490,22 @@ impl NumberFormat {
 
     /// The formatted number and its (UNumberFormatFields, begin, end) spans.
     pub fn format_to_parts(&self, x: f64) -> Option<(Vec<u16>, Vec<(i32, usize, usize)>)> {
+        let x = unsigned_nan(x);
         let iter = FieldIterator::new()?;
         let text = with_buffer(|buf, cap, err| unsafe {
             unum_formatDoubleForFields(self.0, x, buf, cap, iter.0, err)
         })?;
         Some((text, iter.spans()))
+    }
+}
+
+/// ICU shows the sign bit of a NaN, which ECMA-402 never does. NaNs computed on x86_64 have it, and
+/// so does the canonical NaN of NaN-boxed values.
+fn unsigned_nan(x: f64) -> f64 {
+    if x.is_nan() {
+        f64::NAN
+    } else {
+        x
     }
 }
 

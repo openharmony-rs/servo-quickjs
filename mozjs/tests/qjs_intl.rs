@@ -181,6 +181,12 @@ unsafe fn numbers(cx: &mut JSContext, global: HandleObject) {
             ),
             (r#"(-0).toLocaleString("en-US")"#, "-0"),
             (r#"NaN.toLocaleString("en-US")"#, "NaN"),
+            (r#"(0 / 0).toLocaleString("en-US")"#, "NaN"),
+            (r#"(-NaN).toLocaleString("en-US")"#, "NaN"),
+            (
+                r#"new Intl.NumberFormat("en-US").formatToParts(-NaN).map(p => p.type + ":" + p.value).join("|")"#,
+                "nan:NaN",
+            ),
             (
                 r#"new Intl.NumberFormat("en-US").format(12345678901234567890n)"#,
                 "12,345,678,901,234,567,890",
