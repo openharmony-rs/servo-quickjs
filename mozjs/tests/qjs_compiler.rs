@@ -432,3 +432,222 @@ fn positions_of_syntax_errors() {
         }
     }
 }
+
+/// Numbers of declarations around the size at which a function's variables are indexed (Q62).
+const FILLERS: [usize; 9] = [0, 1, 30, 31, 32, 33, 63, 64, 65];
+
+/// `count` declarations of unused names, as `kind` (`var`, `let` or `const`).
+fn filler(kind: &str, count: usize) -> String {
+    if count == 0 {
+        return String::new();
+    }
+    let names: Vec<String> = (0..count).map(|i| format!("f{i} = 0")).collect();
+    format!("{kind} {};", names.join(", "))
+}
+
+/// `arguments` in the parameters of a sloppy function with a direct eval: the parameters see
+/// the binding that eval adds to their scope whatever the size of the function (Q62).
+#[test]
+fn arguments_in_parameters_with_direct_eval() {
+    let engine = Engine::new();
+    let object = "[object Arguments]";
+    let cases = [
+        (
+            "a = () => arguments",
+            r#"eval(""); arguments = 42; return a();"#,
+            object,
+        ),
+        (
+            "a = () => arguments",
+            r#"eval(""); var arguments = 42; return a();"#,
+            object,
+        ),
+        (
+            "a = () => arguments",
+            r#"eval(""); function arguments() {} return a();"#,
+            object,
+        ),
+        (
+            "a = () => arguments",
+            r#"eval(""); let arguments = 42; return a();"#,
+            object,
+        ),
+        (
+            "a = () => arguments",
+            r#"eval("arguments = 42"); return a();"#,
+            object,
+        ),
+        (
+            "a = (arguments = 17)",
+            r#"eval(""); return arguments;"#,
+            object,
+        ),
+        (
+            "a = (arguments = 17)",
+            r#"eval(""); var arguments; return arguments;"#,
+            object,
+        ),
+        (
+            "a = eval(\"arguments = 17\")",
+            r#"eval(""); return arguments;"#,
+            object,
+        ),
+        (
+            "a = () => arguments = 9",
+            r#"eval(""); arguments = 42; a(); return arguments;"#,
+            "42",
+        ),
+        (
+            "a = eval(\"() => arguments\")",
+            r#"eval(""); arguments = 42; return a();"#,
+            object,
+        ),
+        ("a = () => arguments", "arguments = 42; return a();", "42"),
+        (
+            "arguments = 7, a = () => arguments",
+            r#"eval(""); arguments = 42; return a();"#,
+            "7",
+        ),
+        ("a = () => arguments", r#"eval(""); return a();"#, object),
+        (
+            "a = () => arguments",
+            r#"eval(""); with ({}) {} arguments = 42; return a();"#,
+            object,
+        ),
+        (
+            "a = () => arguments, b = arguments",
+            r#"eval(""); arguments = 42; return [typeof a(), typeof b, typeof arguments];"#,
+            "object,object,number",
+        ),
+        (
+            "a = () => typeof f0, b = arguments",
+            r#"eval("var g = 1"); arguments = 42; return [a(), typeof b, typeof arguments, g];"#,
+            "undefined,object,number,1",
+        ),
+    ];
+    for kind in ["var", "let", "const"] {
+        for count in FILLERS {
+            for (params, body, expected) in cases {
+                let decls = filler(kind, count);
+                let source = format!("function f({params}) {{ {decls} {body} }} f() + ''");
+                assert_eq!(engine.run(&source), ok(expected), "{source}");
+            }
+        }
+    }
+}
+
+/// Code whose names are looked up in many ways, each returning a string.
+const LOOKUPS: [&str; 24] = [
+    "let x = 1; { let x = 2; { let x = 3; r.push(x); } r.push(x); } r.push(x);",
+    "var x = 1; function g() { return x } { let x = 2; r.push(g(), x) }",
+    "{ function x() { return 1 } } r.push(typeof x); { function x() { return 2 } function x() { return 3 } r.push(x()) }",
+    "try { throw 1 } catch (x) { var x = 2; r.push(x) } r.push(x);",
+    "try { throw { x: 5 } } catch ({ x }) { r.push(x) } r.push(typeof x);",
+    "var fs = []; for (let i = 0; i < 3; i++) fs.push(() => i); r.push(fs.map(f => f()).join(''));",
+    "var gs = []; for (const k of [1, 2]) { let k2 = k * 2; gs.push(() => k2 + k) } r.push(gs.map(g => g()).join(''));",
+    "switch (1) { case 0: let y = 0; case 1: try { y = 1 } catch (e) { r.push(e.name) } }",
+    "switch (2) { case 2: let z = 2; r.push((() => z)()); }",
+    "class C { #p = 1; static s = 2; m() { return this.#p + C.s } } r.push(new C().m());",
+    "let K = 1; { class K { static f() { return typeof K } } r.push(K.f()) } r.push(K);",
+    "let a1 = 1, a2 = 2; r.push((() => (() => a1 + a2)())());",
+    "var w = 1; with ({ w: 5 }) { r.push(w) } r.push(w);",
+    "var e1 = 1; r.push(eval('e1 + 1')); eval('var e2 = 3'); r.push(e2);",
+    "r.push(arguments.length, typeof arguments);",
+    "function h(x) { { let x = 7; return x } } r.push(h(1));",
+    "var fe = function me(n) { return n ? me(n - 1) + 1 : 0 }; r.push(fe(3));",
+    "try { tdz; let tdz = 1 } catch (e) { r.push(e.name) }",
+    "const c = 1; try { c = 2 } catch (e) { r.push(e.name) } r.push(c);",
+    "r.push(typeof nowhere);",
+    "var d = 1; r.push(delete d, d);",
+    "let s = 0; { let s = 1; { let s = 2; { let s = 3; { let s = 4; r.push(s) } r.push(s) } } } r.push(s);",
+    "let o = 'outer'; function n1() { let p = 'p'; return function n2() { return o + p } } r.push(n1()());",
+    "var v = 'v'; { let v2 = v; var v3 = (() => v2)(); } r.push(v3, typeof v2);",
+];
+
+/// Lookups in functions and scripts with many declarations, which are indexed, give what they
+/// give in small ones, which are searched linearly (Q62).
+#[test]
+fn lookups_in_functions_with_many_variables() {
+    let run = |source: &str| Engine::new().run(source);
+    let shapes = [
+        |decls: &str, code: &str| {
+            format!("(function () {{ {decls} var r = []; {code} return r.join(); }})()")
+        },
+        |decls: &str, code: &str| {
+            format!("(function (a, b) {{ {decls} var r = []; {{ {code} }} return r.join(); }})()")
+        },
+        |decls: &str, code: &str| {
+            format!("(function () {{ {decls} return (function () {{ var r = []; {code} return r.join(); }})(); }})()")
+        },
+        |decls: &str, code: &str| format!("{decls} var r = []; {code} r.join();"),
+    ];
+    for code in LOOKUPS {
+        for (i, shape) in shapes.into_iter().enumerate() {
+            let reference = run(&shape("", code));
+            // `arguments` is not defined at the top level of a script
+            assert!(
+                reference.value.is_ok() || i == 3,
+                "{}: {reference:?}",
+                shape("", code)
+            );
+            for kind in ["var", "let"] {
+                for count in FILLERS {
+                    let source = shape(&filler(kind, count), code);
+                    assert_eq!(run(&source), reference, "{source}");
+                }
+            }
+        }
+    }
+}
+
+/// Redeclarations are found in functions, scripts and modules with many declarations as in small
+/// ones (Q62, Q83).
+#[test]
+fn redeclarations_with_many_variables() {
+    let engine = Engine::new();
+    let codes = [
+        "let x; var x;",
+        "var x; let x;",
+        "let x; { var x; }",
+        "{ var x; } let x;",
+        "const x = 1; let x;",
+        "function x() {} let x;",
+        "let x; function x() {}",
+        "try {} catch (x) { let x; }",
+        "try {} catch (x) { var x; }",
+        "try {} catch ({ x }) { var x; }",
+        "{ function x() {} let x; }",
+        "{ let x; function x() {} }",
+        "{ function x() {} function x() {} }",
+        "switch (0) { case 0: let x; case 1: let x; }",
+        "switch (0) { case 0: let x; } let x;",
+        "for (let x of []) { var x; }",
+        "for (let x of []) { let x; }",
+        "class x {} var x;",
+        "let x; { let x; { let x; var y; } } let y;",
+    ];
+    let message = |outcome: Outcome| outcome.value.err();
+    for code in codes {
+        for (kind, flags) in [
+            ("function", qjs::JS_EVAL_TYPE_GLOBAL),
+            ("script", qjs::JS_EVAL_TYPE_GLOBAL),
+            (
+                "module",
+                qjs::JS_EVAL_TYPE_MODULE | qjs::JS_EVAL_FLAG_NO_RESOLVE,
+            ),
+        ] {
+            let source = |decls: &str| match kind {
+                "function" => format!("function g() {{ {decls} {code} }}"),
+                _ => format!("{decls} {code}"),
+            };
+            let compile = |source: &str| engine.eval_bytes(source.as_bytes(), flags, true);
+            let reference = message(compile(&source("")));
+            for decl in ["var", "let"] {
+                for count in FILLERS {
+                    let source = source(&filler(decl, count));
+                    assert_eq!(message(compile(&source)), reference, "{kind}: {source}");
+                }
+            }
+        }
+    }
+}

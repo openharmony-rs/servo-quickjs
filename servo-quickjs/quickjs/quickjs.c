@@ -23252,6 +23252,25 @@ typedef struct JSVarDef {
     int func_pool_idx;
 } JSVarDef;
 
+/* Servo: the elements of an append-only array by a key (a name, or the variable and
+   type of a closure variable), once it has NAME_INDEX_MIN elements, so that lookups in
+   the variables of big functions, such as the top level of a bundle, are not linear
+   (Q62). Elements with the key 0 are not indexed. */
+typedef struct JSNameIndexEntry {
+    uint32_t key; /* 0 for a free entry */
+    int first; /* the first and the last element with the key */
+    int last;
+} JSNameIndexEntry;
+
+typedef struct JSNameIndex {
+    JSNameIndexEntry *tab;
+    int *prev; /* per element, the previous one with the same key, or -1 */
+    int size; /* of tab, a power of two, or 0 */
+    int count; /* used entries of tab */
+    int len; /* elements indexed */
+    int prev_size;
+} JSNameIndex;
+
 typedef struct JSFunctionDef {
     JSContext *ctx;
     struct JSFunctionDef *parent;
@@ -23370,6 +23389,14 @@ typedef struct JSFunctionDef {
     JSModuleDef *module; /* != NULL when parsing a module */
     JSScriptOrModule *script_or_module; /* Servo: counted, or NULL */
     BOOL has_await; /* TRUE if await is used (used in module eval) */
+    /* Servo: indexes of vars[] by name, closure_var[] by name and by variable,
+       global_vars[] by name; the number of variables js_create_function() linked into
+       the scope chains (Q62) */
+    JSNameIndex var_index;
+    JSNameIndex closure_var_index;
+    JSNameIndex closure_ref_index;
+    JSNameIndex global_var_index;
+    int linked_var_count;
 } JSFunctionDef;
 
 typedef struct JSToken {
@@ -25470,6 +25497,169 @@ static __exception int emit_push_const(JSParseState *s, JSValueConst val,
     return 0;
 }
 
+#define NAME_INDEX_MIN 32
+
+static void name_index_free(JSContext *ctx, JSNameIndex *ni)
+{
+    js_free(ctx, ni->tab);
+    js_free(ctx, ni->prev);
+    memset(ni, 0, sizeof(*ni));
+}
+
+static inline uint32_t name_index_hash(uint32_t key, int size)
+{
+    return (key * 0x9e3779b1u) >> (32 - ctz32(size));
+}
+
+static JSNameIndexEntry *name_index_find(JSNameIndex *ni, uint32_t key)
+{
+    JSNameIndexEntry *e;
+    uint32_t h;
+
+    for (h = name_index_hash(key, ni->size);; h = (h + 1) & (ni->size - 1)) {
+        e = &ni->tab[h];
+        if (e->key == key)
+            return e;
+        if (e->key == 0)
+            return NULL;
+    }
+}
+
+static BOOL name_index_resize(JSContext *ctx, JSNameIndex *ni, int new_size)
+{
+    JSNameIndexEntry *tab, *e;
+    uint32_t h;
+    int i;
+
+    tab = js_mallocz_rt(ctx->rt, new_size * sizeof(*tab));
+    if (!tab)
+        return FALSE;
+    for (i = 0; i < ni->size; i++) {
+        e = &ni->tab[i];
+        if (e->key) {
+            for (h = name_index_hash(e->key, new_size); tab[h].key; h = (h + 1) & (new_size - 1))
+                continue;
+            tab[h] = *e;
+        }
+    }
+    js_free(ctx, ni->tab);
+    ni->tab = tab;
+    ni->size = new_size;
+    return TRUE;
+}
+
+/* index the elements added since the last call; FALSE if there is no index (too few
+   elements, or no memory: the index is optional, so that throws nothing and the next
+   call goes on where this one stopped), then the caller searches linearly */
+static BOOL name_index_update(JSContext *ctx, JSNameIndex *ni, JSFunctionDef *fd, int len,
+                              uint32_t (*get_key)(JSFunctionDef *fd, int i))
+{
+    JSNameIndexEntry *e;
+    uint32_t key, h;
+    int i, new_size;
+
+    if (len < ni->len)
+        name_index_free(ctx, ni);
+    if (len < NAME_INDEX_MIN)
+        return FALSE;
+    if (len > ni->prev_size) {
+        new_size = max_int(len, ni->prev_size * 3 / 2);
+        int *prev = js_realloc_rt(ctx->rt, ni->prev, new_size * sizeof(*prev));
+        if (!prev)
+            return FALSE;
+        ni->prev = prev;
+        ni->prev_size = new_size;
+    }
+    for (i = ni->len; i < len; i++) {
+        key = get_key(fd, i);
+        ni->prev[i] = -1;
+        if (key == 0)
+            continue;
+        if (2 * (ni->count + 1) > ni->size &&
+            !name_index_resize(ctx, ni, max_int(64, 2 * ni->size))) {
+            ni->len = i;
+            return FALSE;
+        }
+        for (h = name_index_hash(key, ni->size);; h = (h + 1) & (ni->size - 1)) {
+            e = &ni->tab[h];
+            if (e->key == 0) {
+                e->key = key;
+                e->first = i;
+                ni->count++;
+                break;
+            }
+            if (e->key == key) {
+                ni->prev[i] = e->last;
+                break;
+            }
+        }
+        e->last = i;
+    }
+    ni->len = len;
+    return TRUE;
+}
+
+static void free_name_indexes(JSContext *ctx, JSFunctionDef *fd)
+{
+    name_index_free(ctx, &fd->var_index);
+    name_index_free(ctx, &fd->closure_var_index);
+    name_index_free(ctx, &fd->closure_ref_index);
+    name_index_free(ctx, &fd->global_var_index);
+}
+
+static uint32_t var_name_key(JSFunctionDef *fd, int i)
+{
+    return fd->vars[i].var_name;
+}
+
+static uint32_t closure_var_name_key(JSFunctionDef *fd, int i)
+{
+    return fd->closure_var[i].var_name;
+}
+
+static inline uint32_t closure_ref_key(int var_idx, int closure_type)
+{
+    return ((uint32_t)var_idx << 4 | (closure_type & 15)) + 1;
+}
+
+static uint32_t closure_var_ref_key(JSFunctionDef *fd, int i)
+{
+    return closure_ref_key(fd->closure_var[i].var_idx, fd->closure_var[i].closure_type);
+}
+
+static uint32_t global_var_name_key(JSFunctionDef *fd, int i)
+{
+    return fd->global_vars[i].var_name;
+}
+
+/* the entry of the variables named 'name', NULL if none, or FALSE if there is no
+   index */
+static BOOL find_var_entry(JSFunctionDef *fd, JSAtom name, JSNameIndexEntry **pe)
+{
+    if (name == JS_ATOM_NULL ||
+        !name_index_update(fd->ctx, &fd->var_index, fd, fd->var_count, var_name_key))
+        return FALSE;
+    *pe = name_index_find(&fd->var_index, name);
+    return TRUE;
+}
+
+/* the first closure variable named 'name', or closure_var_count if none, when there
+   are no variable objects (closure variables named _var_, _arg_var_ or _with_),
+   else 0, so that the linear search that follows starts there */
+static int find_closure_var_start(JSFunctionDef *fd, JSAtom name)
+{
+    JSNameIndex *ni = &fd->closure_var_index;
+    JSNameIndexEntry *e;
+
+    if (name == JS_ATOM_NULL ||
+        !name_index_update(fd->ctx, ni, fd, fd->closure_var_count, closure_var_name_key) ||
+        name_index_find(ni, JS_ATOM__var_) || name_index_find(ni, JS_ATOM__arg_var_) ||
+        name_index_find(ni, JS_ATOM__with_))
+        return 0;
+    e = name_index_find(ni, name);
+    return e ? e->first : fd->closure_var_count;
+}
+
 /* return the variable index or -1 if not found,
    add ARGUMENT_VAR_OFFSET for argument variables */
 static int find_arg(JSContext *ctx, JSFunctionDef *fd, JSAtom name)
@@ -25484,7 +25674,16 @@ static int find_arg(JSContext *ctx, JSFunctionDef *fd, JSAtom name)
 
 static int find_var(JSContext *ctx, JSFunctionDef *fd, JSAtom name)
 {
+    JSNameIndexEntry *e;
     int i;
+    /* Servo (Q62) */
+    if (find_var_entry(fd, name, &e)) {
+        for (i = e ? e->last : -1; i >= 0; i = fd->var_index.prev[i]) {
+            if (fd->vars[i].scope_level == 0)
+                return i;
+        }
+        return find_arg(ctx, fd, name);
+    }
     for(i = fd->var_count; i-- > 0;) {
         if (fd->vars[i].var_name == name && fd->vars[i].scope_level == 0)
             return i;
@@ -25524,7 +25723,18 @@ static BOOL is_child_scope(JSContext *ctx, JSFunctionDef *fd,
 static int find_var_in_child_scope(JSContext *ctx, JSFunctionDef *fd,
                                    JSAtom name, int scope_level)
 {
-    int i;
+    JSNameIndexEntry *e;
+    int i, ret;
+    /* Servo (Q62) */
+    if (find_var_entry(fd, name, &e)) {
+        ret = -1;
+        for (i = e ? e->last : -1; i >= 0; i = fd->var_index.prev[i]) {
+            JSVarDef *vd = &fd->vars[i];
+            if (vd->scope_level == 0 && is_child_scope(ctx, fd, vd->scope_next, scope_level))
+                ret = i;
+        }
+        return ret;
+    }
     for(i = 0; i < fd->var_count; i++) {
         JSVarDef *vd = &fd->vars[i];
         if (vd->var_name == name && vd->scope_level == 0) {
@@ -25539,7 +25749,15 @@ static int find_var_in_child_scope(JSContext *ctx, JSFunctionDef *fd,
 
 static JSGlobalVar *find_global_var(JSFunctionDef *fd, JSAtom name)
 {
+    JSNameIndexEntry *e;
     int i;
+    /* Servo (Q62) */
+    if (name != JS_ATOM_NULL &&
+        name_index_update(fd->ctx, &fd->global_var_index, fd, fd->global_var_count,
+                          global_var_name_key)) {
+        e = name_index_find(&fd->global_var_index, name);
+        return e ? &fd->global_vars[e->first] : NULL;
+    }
     for(i = 0; i < fd->global_var_count; i++) {
         JSGlobalVar *hf = &fd->global_vars[i];
         if (hf->var_name == name)
@@ -34142,6 +34360,7 @@ static void js_free_function_def(JSContext *ctx, JSFunctionDef *fd)
     js_free_script_or_module(ctx->rt, fd->script_or_module);
     JS_FreeAtom(ctx, fd->filename);
     dbuf_free(&fd->pc2line);
+    free_name_indexes(ctx, fd); /* Servo (Q62) */
 
     js_free(ctx, fd->source);
 
@@ -34655,7 +34874,7 @@ static int find_closure_var(JSContext *ctx, JSFunctionDef *s,
                             JSAtom var_name)
 {
     int i;
-    for(i = 0; i < s->closure_var_count; i++) {
+    for(i = find_closure_var_start(s, var_name); i < s->closure_var_count; i++) { /* Servo (Q62) */
         JSClosureVar *cv = &s->closure_var[i];
         if (cv->var_name == var_name)
             return i;
@@ -34682,7 +34901,13 @@ static int get_closure_var(JSContext *ctx, JSFunctionDef *s,
         if (closure_type != JS_CLOSURE_GLOBAL_REF)
             closure_type = JS_CLOSURE_REF;
     }
-    for(i = 0; i < s->closure_var_count; i++) {
+    i = 0;
+    /* Servo: start at the first closure variable of the same variable (Q62) */
+    if (name_index_update(ctx, &s->closure_ref_index, s, s->closure_var_count, closure_var_ref_key)) {
+        JSNameIndexEntry *e = name_index_find(&s->closure_ref_index, closure_ref_key(var_idx, closure_type));
+        i = e ? e->first : s->closure_var_count;
+    }
+    for(; i < s->closure_var_count; i++) {
         JSClosureVar *cv = &s->closure_var[i];
         if (cv->var_idx == var_idx && cv->closure_type == closure_type)
             return i;
@@ -34844,6 +35069,60 @@ static inline void capture_var(JSFunctionDef *s, JSVarDef *vd)
     }
 }
 
+/* Servo: the first variable named 'name' on the scope chain of 'scope' as
+   js_create_function() linked them: the variables of a scope from the last one, then
+   those of the nearest parent scope that has variables, and so on up to the argument
+   scope or the variable scope. The scopes are visited as the chain passes them, through
+   the first variable of each, and the variables named 'name' come from the index.
+   *pidx is the variable or, if there is none, the end of the chain (-1, or
+   ARG_SCOPE_END for the argument scope of a function with parameter expressions).
+   FALSE if the chain must be walked: no index, too many variables of that name, a
+   'with' scope, whose variables the walk sees, or 'arguments' where
+   add_arguments_arg() linked a variable of that name after the others (Q62). */
+static BOOL find_scope_var_indexed(JSFunctionDef *fd, JSAtom name, int scope, int *pidx)
+{
+    JSNameIndexEntry *e;
+    int cand[32], n = 0, idx, first, sc, i;
+    uint64_t levels = 0;
+
+    if (fd->linked_var_count < NAME_INDEX_MIN ||
+        (name == JS_ATOM_arguments && fd->arguments_arg_idx >= 0) ||
+        !find_var_entry(fd, name, &e) || name_index_find(&fd->var_index, JS_ATOM__with_))
+        return FALSE;
+    first = fd->scopes[scope].first;
+    for (idx = e ? e->last : -1; idx >= 0; idx = fd->var_index.prev[idx]) {
+        if (idx >= fd->linked_var_count)
+            continue;
+        if (first >= 0 && fd->vars[idx].scope_level == fd->vars[first].scope_level) {
+            *pidx = idx;
+            return TRUE;
+        }
+        if (n == countof(cand))
+            return FALSE;
+        cand[n++] = idx;
+        levels |= (uint64_t)1 << (fd->vars[idx].scope_level & 63);
+    }
+    idx = first;
+    while (idx >= 0) {
+        sc = fd->vars[idx].scope_level;
+        if ((levels >> (sc & 63)) & 1) {
+            for (i = 0; i < n; i++) {
+                if (fd->vars[cand[i]].scope_level == sc) {
+                    *pidx = cand[i];
+                    return TRUE;
+                }
+            }
+        }
+        if (sc <= ARG_SCOPE_INDEX) {
+            idx = sc == ARG_SCOPE_INDEX && fd->has_parameter_expressions ? ARG_SCOPE_END : -1;
+            break;
+        }
+        idx = fd->scopes[fd->scopes[sc].parent].first;
+    }
+    *pidx = idx;
+    return TRUE;
+}
+
 /* return the position of the next opcode or -1 if error */
 static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
                              JSAtom var_name, int scope_level, int op,
@@ -34867,6 +35146,18 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
 
     /* resolve local scoped variables */
     var_idx = -1;
+    if (find_scope_var_indexed(s, var_name, scope_level, &idx)) { /* Servo (Q62) */
+        if (idx >= 0) {
+            vd = &s->vars[idx];
+            if ((op == OP_scope_put_var || op == OP_scope_make_ref) && vd->is_const) {
+                dbuf_putc(bc, OP_throw_error);
+                dbuf_put_u32(bc, JS_DupAtom(ctx, var_name));
+                dbuf_putc(bc, JS_THROW_VAR_RO);
+                goto done;
+            }
+            var_idx = idx;
+        }
+    } else
     for (idx = s->scopes[scope_level].first; idx >= 0;) {
         vd = &s->vars[idx];
         if (vd->var_name == var_name) {
@@ -35038,6 +35329,18 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
     for (fd = s; fd->parent;) {
         scope_level = fd->parent_scope_level;
         fd = fd->parent;
+        if (find_scope_var_indexed(fd, var_name, scope_level, &idx)) { /* Servo (Q62) */
+            if (idx >= 0) {
+                vd = &fd->vars[idx];
+                if ((op == OP_scope_put_var || op == OP_scope_make_ref) && vd->is_const) {
+                    dbuf_putc(bc, OP_throw_error);
+                    dbuf_put_u32(bc, JS_DupAtom(ctx, var_name));
+                    dbuf_putc(bc, JS_THROW_VAR_RO);
+                    goto done;
+                }
+                var_idx = idx;
+            }
+        } else
         for (idx = fd->scopes[scope_level].first; idx >= 0;) {
             vd = &fd->vars[idx];
             if (vd->var_name == var_name) {
@@ -35120,7 +35423,8 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
         fd = s;
     if (var_idx < 0 && fd->is_eval) {
         int idx1;
-        for (idx1 = 0; idx1 < fd->closure_var_count; idx1++) {
+        for (idx1 = find_closure_var_start(fd, var_name); /* Servo (Q62) */
+             idx1 < fd->closure_var_count; idx1++) {
             JSClosureVar *cv = &fd->closure_var[idx1];
             if (var_name == cv->var_name) {
                 if (fd != s) {
@@ -38023,6 +38327,7 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
             vd->scope_next = fd->scopes[scope].first;
         }
     }
+    fd->linked_var_count = fd->var_count; /* Servo (Q62) */
 
     /* if the function contains an eval call, the closure variables
        are used to compile the eval and they must be ordered by scope,
@@ -38245,6 +38550,7 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
         list_del(&fd->link);
     }
 
+    free_name_indexes(ctx, fd); /* Servo (Q62) */
     js_free(ctx, fd);
     return JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b);
  fail:
