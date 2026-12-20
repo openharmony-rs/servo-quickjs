@@ -42,6 +42,16 @@ fn main() {
     if std::env::var_os("CARGO_FEATURE_ROPE_STRESS").is_some() {
         build.define("CONFIG_ROPE_STRESS", None);
     }
+    // The 16-byte `JSValue` where quickjs.h would NaN-box values (x86_64, aarch64 OpenHarmony and
+    // macOS), for systems whose pointers may not fit on 47 bits. Servo can't name the feature.
+    println!("cargo:rerun-if-env-changed=SERVO_QUICKJS_WIDE_JSVALUE");
+    if std::env::var_os("CARGO_FEATURE_WIDE_JSVALUE").is_some()
+        || std::env::var("SERVO_QUICKJS_WIDE_JSVALUE").as_deref() == Ok("1")
+    {
+        build.define("JS_NO_NAN_BOXING", None);
+    }
+    // Every pointer QuickJS boxes is checked to fit; `JSValue::mkptr_checked` is for those of Rust.
+    build.define("JS_NAN_BOX_CHECK_POINTERS", None);
     // `src/lib.rs` defines `JSValue` in the representation the header selects for this target.
     println!("cargo:rustc-check-cfg=cfg(qjs_nan_boxing)");
     if nan_boxing(&build) {

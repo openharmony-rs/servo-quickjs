@@ -113,10 +113,11 @@ pub fn BigIntValue(s: &BigInt) -> JSVal {
     mkptr(q::JS_TAG_BIG_INT, s as *const BigInt as *const c_void)
 }
 
-/// A pointer, or an integer that fits in one: NaN-boxed values have 47 bits for it.
+/// A pointer, or an integer that fits in one: NaN-boxed values have 47 bits for it, and a wider
+/// one aborts.
 #[inline(always)]
 pub fn PrivateValue(o: *const c_void) -> JSVal {
-    mkptr(TAG_PRIVATE, o)
+    JSVal::from_qjs_unchecked(q::JSValue::mkptr_checked(TAG_PRIVATE, o as *mut c_void))
 }
 
 /// A SpiderMonkey magic value with its reason.

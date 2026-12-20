@@ -43,6 +43,9 @@
 #include "cutils.h"
 #include "list.h"
 #include "quickjs.h"
+#if defined(JS_NAN_BOXING) && defined(JS_PTR64) && !defined(_WIN32)
+#include <sys/mman.h> /* Servo (patch Q71) */
+#endif
 #include "libregexp.h"
 #include "libunicode.h"
 #include "dtoa.h"
@@ -2291,6 +2294,46 @@ static inline BOOL js_check_stack_overflow(JSRuntime *rt, size_t alloca_size)
 }
 #endif
 
+#if defined(JS_NAN_BOXING) && defined(JS_PTR64)
+/* Servo: NaN-boxed values keep pointers on 47 bits (patch Q71) */
+void JS_NanBoxPointerError(const void *ptr, const char *what)
+{
+    fprintf(stderr, "QuickJS: a %s address, %p, does not fit on the %d bits "
+            "of a NaN-boxed value; build QuickJS with JS_NO_NAN_BOXING\n",
+            what, ptr, JS_NAN_BOX_TAG_SHIFT);
+    abort();
+}
+
+static void js_check_nan_box_address(const void *ptr, const char *what)
+{
+    if ((uintptr_t)ptr >> JS_NAN_BOX_TAG_SHIFT)
+        JS_NanBoxPointerError(ptr, what);
+}
+
+/* Servo: a kernel with larger user addresses, or an allocator that tags
+   pointers, must fail here instead of corrupting values (patch Q71) */
+static void js_check_nan_box_addresses(JSRuntime *rt)
+{
+    volatile int local = 0;
+    void *ptr;
+
+    js_check_nan_box_address((const void *)&local, "stack");
+    js_check_nan_box_address(rt, "heap");
+    ptr = js_malloc_rt(rt, 16);
+    if (ptr) {
+        js_check_nan_box_address(ptr, "heap");
+        js_free_rt(rt, ptr);
+    }
+#if !defined(_WIN32)
+    ptr = mmap(NULL, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (ptr != MAP_FAILED) {
+        js_check_nan_box_address(ptr, "mmap()");
+        munmap(ptr, 4096);
+    }
+#endif
+}
+#endif
+
 JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque)
 {
     JSRuntime *rt;
@@ -2345,6 +2388,9 @@ JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque)
 
     rt->current_exception = JS_UNINITIALIZED;
 
+#if defined(JS_NAN_BOXING) && defined(JS_PTR64)
+    js_check_nan_box_addresses(rt); /* Servo (patch Q71) */
+#endif
     return rt;
  fail:
     JS_FreeRuntime(rt);

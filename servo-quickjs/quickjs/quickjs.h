@@ -63,8 +63,14 @@ typedef uint32_t JSAtom;
 #if !defined(JS_PTR64)
 #define JS_NAN_BOXING
 #define JS_NAN_BOX_TAG_SHIFT 32
-#elif defined(__x86_64__) || (defined(__aarch64__) && defined(__APPLE__)) || defined(__riscv)
+#elif defined(JS_NO_NAN_BOXING)
+/* Servo: the 16-byte JSValue, for targets where pointers may not fit
+   on 47 bits (patch Q71) */
+#elif defined(__x86_64__) || (defined(__aarch64__) && (defined(__APPLE__) || defined(__OHOS__))) || defined(__riscv)
 /* we assume pointers fit on 47 bits */
+/* Servo: OpenHarmony has 39-bit user addresses. JS_NewRuntime2() checks
+   that heap, mmap() and stack addresses fit, and JS_MKPTR() checks each
+   pointer with JS_NAN_BOX_CHECK_POINTERS (patch Q71) */
 #define JS_NAN_BOXING
 #define JS_NAN_BOX_TAG_SHIFT 47
 #endif
@@ -165,7 +171,20 @@ typedef uint64_t JSValue;
 #define JS_VALUE_GET_PTR(v) (void *)(intptr_t)((v) & (((uint64_t)1 << JS_NAN_BOX_TAG_SHIFT) - 1))
 
 #define JS_MKVAL(tag, val) (((uint64_t)(tag) << JS_NAN_BOX_TAG_SHIFT) | (uint32_t)(val))
+#if defined(JS_NAN_BOX_CHECK_POINTERS) && defined(JS_PTR64)
+/* Servo: abort on a pointer that does not fit on 47 bits (patch Q71) */
+void JS_NanBoxPointerError(const void *ptr, const char *what);
+
+static inline uintptr_t js_nan_box_ptr(const void *ptr)
+{
+    if (js_unlikely((uintptr_t)ptr >> JS_NAN_BOX_TAG_SHIFT))
+        JS_NanBoxPointerError(ptr, "boxed");
+    return (uintptr_t)ptr;
+}
+#define JS_MKPTR(tag, ptr) (((uint64_t)(tag) << JS_NAN_BOX_TAG_SHIFT) | js_nan_box_ptr(ptr))
+#else
 #define JS_MKPTR(tag, ptr) (((uint64_t)(tag) << JS_NAN_BOX_TAG_SHIFT) | (uintptr_t)(ptr))
+#endif
 
 #define JS_FLOAT64_ADDEND (0x7ff8000000000000 + ((uint64_t)(-JS_TAG_FIRST) << JS_NAN_BOX_TAG_SHIFT))
 

@@ -59,6 +59,8 @@ Use `patch.crates-io.mozjs.path="/path/to/servo-quickjs/mozjs"` for a local chec
 
 QuickJS's C code is compiled at `-O2` also when the Cargo profile optimizes for size (`opt-level = "s"` or `"z"`, as Servo's `production` profile does): the interpreter is 3–5% faster for about 220 KB more code on aarch64. `SERVO_QUICKJS_OPT_FOR_SIZE=1` compiles it at the profile's level instead, for builds where size comes first. `CFLAGS` applies after either.
 
+Values are NaN-boxed into 8 bytes on x86_64 and aarch64 OpenHarmony, which needs pointers to fit on 47 bits; QuickJS checks that when it creates a runtime. `SERVO_QUICKJS_WIDE_JSVALUE=1` (the `wide-jsvalue` feature) keeps QuickJS's 16-byte values, for systems where they don't fit ([docs/design.md](docs/design.md#values-and-pointers)).
+
 ## Differences from SpiderMonkey
 
 - No JIT, WebAssembly or `SharedArrayBuffer`. The devtools debugger emulates SpiderMonkey's `Debugger` API, with differences in `docs/design.md`, "Debugger"; it comes with the `debugger` feature, or with `SERVO_QUICKJS_DEBUGGER=1` for Servo builds.
