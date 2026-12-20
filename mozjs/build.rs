@@ -10,9 +10,16 @@ use std::process::Command;
 
 fn main() {
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    // `JS::Value` is QuickJS's `JSValue`, in the representation servo-quickjs found for the target.
+    println!("cargo:rustc-check-cfg=cfg(qjs_nan_boxing)");
+    let nan_boxing = std::env::var_os("DEP_QUICKJS_NAN_BOXING").is_some();
+    if nan_boxing {
+        println!("cargo:rustc-cfg=qjs_nan_boxing");
+    }
     for name in ["jsapi.rs", "gluebindings.rs"] {
         let status = Command::new("python3")
             .arg("stub_bindings.py")
+            .args((!nan_boxing).then_some("--wide-value"))
             .arg(format!("upstream-bindgen/{name}"))
             .arg(out.join(name))
             .arg("src/engine")

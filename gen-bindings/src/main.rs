@@ -1,6 +1,30 @@
 //! Regenerates `servo-quickjs/src/bindings.rs` and `servo-quickjs/src/static_wrappers.c`.
 //! Run from the workspace root: `LIBCLANG_PATH=/usr/lib/llvm-18/lib cargo run -p gen-bindings`.
 
+use bindgen::callbacks::{DeriveTrait, ImplementsTrait, ParseCallbacks};
+
+/// The types of `servo-quickjs/src/lib.rs` that the header also declares: `Copy`, and `Default`
+/// written by hand, as bindgen would derive them for the C types.
+#[derive(Debug)]
+struct RustValueTypes;
+
+impl ParseCallbacks for RustValueTypes {
+    fn blocklisted_type_implements_trait(
+        &self,
+        name: &str,
+        derive_trait: DeriveTrait,
+    ) -> Option<ImplementsTrait> {
+        if name != "JSValue" {
+            return None;
+        }
+        Some(match derive_trait {
+            DeriveTrait::Copy => ImplementsTrait::Yes,
+            DeriveTrait::Default => ImplementsTrait::Manually,
+            _ => ImplementsTrait::No,
+        })
+    }
+}
+
 fn main() {
     let out = std::path::Path::new("servo-quickjs/src");
     bindgen::Builder::default()
@@ -13,6 +37,12 @@ fn main() {
         // Reference counting is inlined in Rust (servo-quickjs/src/lib.rs): an FFI call per count
         // change showed up in profiles of DOM access.
         .blocklist_function("JS_(Dup|Free)Value(RT)?|JS_(Dup|Free)Context")
+        // `JSValue` is defined in servo-quickjs/src/lib.rs, in the representation the header
+        // selects for the target, and so are the parts of the API that differ between them.
+        .blocklist_type("JSValue|JSValueUnion")
+        .blocklist_function("__JS_NewShortBigInt")
+        .blocklist_var("JS_SHORT_BIG_INT_BITS|JS_NAN_BOX_TAG_SHIFT")
+        .parse_callbacks(Box::new(RustValueTypes))
         // C debugging helpers, unused from Rust. `JS_DumpMemoryUsage` takes a `FILE *`, which
         // would copy the libc's private, version-specific `struct _IO_FILE` in here, and
         // `JSPrintValueOptions` is the only C bitfield. bindgen still emits the types of a

@@ -6,7 +6,9 @@ mozjs API type-checks without SpiderMonkey. Functions are later replaced by Quic
 implementations, see `IMPLEMENTED`. Variadic functions stay `extern` declarations, statics get a
 zeroed value.
 
-Usage: stub_bindings.py <bindgen.rs> <out.rs> [<engine-src-dir>]
+Usage: stub_bindings.py [--wide-value] <bindgen.rs> <out.rs> [<engine-src-dir>]
+
+`--wide-value`: QuickJS's `JSValue` is the 16-byte struct, so `JS::Value` gets a tag field.
 """
 
 import os
@@ -82,19 +84,19 @@ def param_names(params):
 
 FN = re.compile(r"(?s)^(?P<attrs>.*?)(?P<vis>pub )fn (?P<name>\w+)\s*\((?P<params>.*)\)(?P<ret>\s*->\s*.*?)?;\s*$")
 STATIC = re.compile(r"(?s)^(?P<attrs>.*?)pub static (?P<mut>mut )?(?P<name>\w+):\s*(?P<ty>.*?);\s*$")
-def handle_value(tag, bits):
+def handle_value(value):
     return (
         "root::JS::Handle { _phantom_0: ::std::marker::PhantomData, "
-        f"ptr: &root::JS::Value {{ asBits_: {bits}, tag: {tag} }} as *const root::JS::Value }}"
+        f"ptr: &crate::sys::jsval::{value} as *const root::JS::Value }}"
     )
 
 
-# Statics whose zeroed value would be wrong; values use QuickJS tags (null 2, undefined 3, bool 1).
+# Statics whose zeroed value would be wrong.
 STATIC_INIT = {
-    "NullHandleValue": handle_value(2, 0),
-    "UndefinedHandleValue": handle_value(3, 0),
-    "TrueHandleValue": handle_value(1, 1),
-    "FalseHandleValue": handle_value(1, 0),
+    "NullHandleValue": handle_value("NULL_VALUE"),
+    "UndefinedHandleValue": handle_value("UNDEFINED_VALUE"),
+    "TrueHandleValue": handle_value("TRUE_VALUE"),
+    "FalseHandleValue": handle_value("FALSE_VALUE"),
 }
 
 # Built with `QJS_POOL_STATS=1`: each forwarding stub records which API function is running, and
@@ -179,13 +181,16 @@ def convert(text, implemented):
 
 
 def main():
-    src, dst = sys.argv[1], sys.argv[2]
+    args = sys.argv[1:]
+    wide_value = "--wide-value" in args
+    args = [a for a in args if a != "--wide-value"]
+    src, dst = args[0], args[1]
     implemented = {}
-    if len(sys.argv) > 3:
+    if len(args) > 2:
         # Functions implemented in the shim's engine module: `pub(crate) unsafe fn NAME(`, with
         # their arities.
         import glob
-        for path in glob.glob(sys.argv[3] + "/**/*.rs", recursive=True):
+        for path in glob.glob(args[2] + "/**/*.rs", recursive=True):
             with open(path) as f:
                 text = f.read()
             for m in re.finditer(r"pub\(crate\) unsafe fn (\w+)\(", text):
@@ -204,13 +209,14 @@ def main():
         text,
         flags=re.S,
     )
-    # JS::Value uses QuickJS's 64-bit struct representation: payload bits plus a tag.
-    text, n = re.subn(
-        r"pub struct Value \{\s*pub asBits_: u64,\s*\}",
-        "pub struct Value {\n            pub asBits_: u64,\n            pub tag: i64,\n        }",
-        text,
-    )
-    assert n <= 1
+    # JS::Value is QuickJS's JSValue: SpiderMonkey's 64 bits when NaN-boxed, else payload and tag.
+    if wide_value:
+        text, n = re.subn(
+            r"pub struct Value \{\s*pub asBits_: u64,\s*\}",
+            "pub struct Value {\n            pub asBits_: u64,\n            pub tag: i64,\n        }",
+            text,
+        )
+        assert n <= 1
     result, stats = convert(text, implemented)
     # mozjs_sys modules live under `crate::sys` in the shim.
     result = re.sub(r"\bcrate::(jsgc|jsval|jsid|glue|trace|jsapi)\b", r"crate::sys::\1", result)

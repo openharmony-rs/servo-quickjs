@@ -995,7 +995,7 @@ pub(crate) unsafe fn InstantiateGlobalStencil(
     if q::JS_IsException(script) != 0 {
         return ptr::null_mut();
     }
-    cx.adopt(script).asBits_ as usize as *mut root::JSScript
+    cx.adopt(script).to_qjs().ptr() as *mut root::JSScript
 }
 
 /// Instantiates the module of a stencil in the calling realm: the module record QuickJS reads from
@@ -1052,7 +1052,7 @@ unsafe fn instantiate_for_debuggers(cx: &Cx, stencil: &Stencil, flags: i32) -> *
         if super::new_decoded_script(cx, script) < 0 {
             super::reinterrupt(cx, cx.qctx());
         }
-        return cx.adopt(script).asBits_ as usize as *mut root::JSScript;
+        return cx.adopt(script).to_qjs().ptr() as *mut root::JSScript;
     };
     let buf = source_buffer(source.lineno, source.text.as_ptr(), source.text.len());
     let mut script = q::JS_Eval(
@@ -1085,7 +1085,7 @@ unsafe fn instantiate_for_debuggers(cx: &Cx, stencil: &Stencil, flags: i32) -> *
     {
         super::reinterrupt(cx, cx.qctx());
     }
-    cx.adopt(script).asBits_ as usize as *mut root::JSScript
+    cx.adopt(script).to_qjs().ptr() as *mut root::JSScript
 }
 
 /// Instantiates a module stencil while a debugger is active. As for a global script, the parser

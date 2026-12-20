@@ -10,10 +10,10 @@ How it is built:
 
 ## Values and pointers
 
-- **`JS::Value` (`JSVal`)** uses QuickJS's 64-bit representation: 16 bytes, `{u: u64 | f64 | ptr, tag: i64}`. It is layout-compatible with `servo_quickjs::JSValue`.
-  - SM's NaN-boxed 64-bit value can't be kept. Its 47-bit payload doesn't fit malloc'd QuickJS pointers on aarch64.
-  - `jsval.rs` is rewritten on the QuickJS tags.
-  - `PrivateValue(p)` is a `JS_TAG_FLOAT64` value whose bits are the pointer. It is never exposed to script.
+- **`JS::Value` (`JSVal`)** is QuickJS's `JSValue`, in the representation `quickjs.h` selects for the target. `servo-quickjs/build.rs` asks the preprocessor which one (`cfg(qjs_nan_boxing)`), `servo-quickjs/src/lib.rs` defines `JSValue` and the accessors that depend on it (`mkval`, `mkptr`, `float`, `tag`, `int`, `float64`, `ptr`, `has_ref_count`), and `JS::Value` gets the same layout (`stub_bindings.py --wide-value` adds the tag field). All other code goes through the accessors.
+  - On 64-bit targets it is QuickJS's struct of payload and tag, 16 bytes. SM's NaN-boxed 64-bit value can't be kept: its 47-bit payload doesn't fit malloc'd QuickJS pointers on aarch64.
+  - `jsval.rs` is rewritten on the QuickJS tags. `DoubleValue` makes every NaN the canonical one, as SpiderMonkey's does.
+  - `PrivateValue(p)` is a `JS_TAG_CATCH_OFFSET` value whose payload is the pointer, and SpiderMonkey's magic values are `JS_TAG_UNINITIALIZED` values with the `JSWhyMagic` reason as payload. Neither is exposed to script.
 - **`*mut JSObject`** is the QuickJS object pointer, so `ObjectValue(o)` = `{ptr: o, tag: JS_TAG_OBJECT}`.
 - **`*mut JSString`** is a QuickJS `JSString*`. Rust never sees a rope (`JS_TAG_STRING_ROPE`), so `to_string()` always finds a flat string (patch Q3's accessors read it): values the shim hands to Rust are flattened by `Cx::adopt` and `Cx::retain`, and values QuickJS lends to natives, proxy traps and hooks (`this` and the arguments, a trap's value and receiver, the CSP hook's strings) by `Cx::flatten`. `JSVal::from_qjs` asserts it in debug and `rope-stress` builds.
 - **`*mut JSContext`** points to the shim's per-runtime `Cx`: the QuickJS `JSRuntime`, the realm stack, the pending exception, and the autorelease pool. Natives, hooks and finalizers that run during a call into QuickJS reach the same `Cx` again, so the shim only takes shared references to it, and the state they change (pools, realm stack, microtask queue, hooks) is in cells (`engine/reentrant.rs`). The same holds for the data behind objects' opaque pointers (reserved slots, proxy and microtask data): accessors return shared references, and the fields that change are `Cell`s. HACKING.md ("Re-entrancy") has the rules.
