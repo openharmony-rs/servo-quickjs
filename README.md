@@ -57,6 +57,8 @@ cargo build -p servoshell --features js-quickjs \
 
 Use `patch.crates-io.mozjs.path="/path/to/servo-quickjs/mozjs"` for a local checkout. `mach` cannot pass `--config`; put the `[patch.crates-io]` entry in Servo's `.cargo/config.toml` instead.
 
+QuickJS's C code is compiled at `-O2` also when the Cargo profile optimizes for size (`opt-level = "s"` or `"z"`, as Servo's `production` profile does): the interpreter is 3–5% faster for about 220 KB more code on aarch64. `SERVO_QUICKJS_OPT_FOR_SIZE=1` compiles it at the profile's level instead, for builds where size comes first. `CFLAGS` applies after either.
+
 ## Differences from SpiderMonkey
 
 - No JIT, WebAssembly or `SharedArrayBuffer`. The devtools debugger emulates SpiderMonkey's `Debugger` API, with differences in `docs/design.md`, "Debugger"; it comes with the `debugger` feature, or with `SERVO_QUICKJS_DEBUGGER=1` for Servo builds.
