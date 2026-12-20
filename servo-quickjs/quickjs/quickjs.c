@@ -23199,6 +23199,9 @@ typedef struct {
     int line_num;
     int col_num;
     const uint8_t *buf_start;
+    /* Servo: the line and column at every LINE_COL_INDEX_STEP-th byte of the source,
+       or NULL; the cache is the one of a JSParseState (Q61) */
+    int *index;
 } GetLineColCache;
 
 typedef enum JSParseFunctionEnum {
@@ -23563,8 +23566,21 @@ static int get_line_col(int *pcol_num, const uint8_t *buf, size_t len)
     
     line_num = 0;
     col_num = 0;
-    for(i = 0; i < len; i++) {
-        c = buf[i];
+    /* Servo: 8 bytes at a time while they hold no '\n', counting the bytes that are not
+       UTF-8 continuation bytes (0b10xxxxxx) (Q61) */
+    i = 0;
+    while (i < len) {
+        if (len - i >= 8) {
+            uint64_t w, nl;
+            memcpy(&w, buf + i, 8);
+            nl = w ^ 0x0a0a0a0a0a0a0a0aULL;
+            if (!((nl - 0x0101010101010101ULL) & ~nl & 0x8080808080808080ULL)) {
+                col_num += 8 - __builtin_popcountll(w & ~(w << 1) & 0x8080808080808080ULL);
+                i += 8;
+                continue;
+            }
+        }
+        c = buf[i++];
         if (c == '\n') {
             line_num++;
             col_num = 0;
@@ -23576,9 +23592,78 @@ static int get_line_col(int *pcol_num, const uint8_t *buf, size_t len)
     return line_num;
 }
 
+/* Servo: the positions of a function are looked up after those of the functions it
+   contains, which the moves of the cache crossed again, once per nesting level. With
+   the index, no lookup scans more than LINE_COL_INDEX_STEP bytes (Q61). */
+#define LINE_COL_INDEX_STEP 128
+
+static inline JSParseState *line_col_parse_state(GetLineColCache *s)
+{
+    return container_of(s, JSParseState, get_line_col_cache);
+}
+
+/* optional: without memory, there is no index */
+static void build_line_col_index(GetLineColCache *s)
+{
+    JSParseState *ps = line_col_parse_state(s);
+    size_t len = ps->buf_end - s->buf_start, n, i, l;
+    int line_num = 0, col_num = 0, lines, cols;
+
+    n = len / LINE_COL_INDEX_STEP + 1;
+    s->index = js_malloc_rt(ps->ctx->rt, n * 2 * sizeof(s->index[0]));
+    if (!s->index)
+        return;
+    for (i = 0; i < n; i++) {
+        s->index[2 * i] = line_num;
+        s->index[2 * i + 1] = col_num;
+        l = len - i * LINE_COL_INDEX_STEP;
+        if (l > LINE_COL_INDEX_STEP)
+            l = LINE_COL_INDEX_STEP;
+        lines = get_line_col(&cols, s->buf_start + i * LINE_COL_INDEX_STEP, l);
+        if (lines == 0) {
+            col_num += cols;
+        } else {
+            line_num += lines;
+            col_num = cols;
+        }
+    }
+}
+
+static void free_line_col_index(GetLineColCache *s)
+{
+    if (s->index) {
+        js_free(line_col_parse_state(s)->ctx, s->index);
+        s->index = NULL;
+    }
+}
+
+/* move the cache to the indexed position at or before 'ptr', if there is an index */
+static BOOL line_col_cache_seek(GetLineColCache *s, const uint8_t *ptr)
+{
+    size_t k;
+
+    if (!s->index) {
+        if (line_col_parse_state(s)->buf_end - s->buf_start <= 4 * LINE_COL_INDEX_STEP)
+            return FALSE;
+        build_line_col_index(s);
+        if (!s->index)
+            return FALSE;
+    }
+    k = (ptr - s->buf_start) / LINE_COL_INDEX_STEP;
+    s->ptr = s->buf_start + k * LINE_COL_INDEX_STEP;
+    s->line_num = s->index[2 * k];
+    s->col_num = s->index[2 * k + 1];
+    return TRUE;
+}
+
 static int get_line_col_cached(GetLineColCache *s, int *pcol_num, const uint8_t *ptr)
 {
     int line_num, col_num;
+    /* Servo: no scan of more than LINE_COL_INDEX_STEP bytes, nor backward across a line
+       feed, when there is an index (Q61) */
+    if (ptr < s->ptr ? s->ptr - ptr > LINE_COL_INDEX_STEP : ptr - s->ptr > LINE_COL_INDEX_STEP)
+        line_col_cache_seek(s, ptr);
+ again:
     if (ptr >= s->ptr) {
         line_num = get_line_col(&col_num, s->ptr, ptr - s->ptr);
         if (line_num == 0) {
@@ -23591,6 +23676,8 @@ static int get_line_col_cached(GetLineColCache *s, int *pcol_num, const uint8_t 
         line_num = get_line_col(&col_num, ptr, s->ptr - ptr);
         if (line_num == 0) {
             s->col_num -= col_num;
+        } else if (line_col_cache_seek(s, ptr)) { /* Servo (Q61) */
+            goto again;
         } else {
             const uint8_t *p;
             s->line_num -= line_num;
@@ -39235,6 +39322,7 @@ static JSValue js_eval_internal1(JSContext *ctx, JSParseState *s, JSValueConst t
 
     /* create the function object and all the enclosed functions */
     fun_obj = js_create_function(ctx, fd);
+    free_line_col_index(&s->get_line_col_cache); /* Servo (Q61) */
     if (JS_IsException(fun_obj))
         goto fail1;
 #ifdef CONFIG_DEBUGGER
@@ -39302,6 +39390,7 @@ static JSValue js_eval_internal1(JSContext *ctx, JSParseState *s, JSValueConst t
     }
     return ret_val;
  fail1:
+    free_line_col_index(&s->get_line_col_cache); /* Servo (Q61) */
 #ifdef CONFIG_DEBUGGER
     dbuf_free(&s->statement_positions); /* Servo (Q49) */
 #endif
