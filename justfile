@@ -31,6 +31,10 @@ test-verify *args:
 test-rope-stress *args:
     CARGO_TARGET_DIR={{target}}/rope-stress cargo test -p mozjs --features rope-stress {{args}} -- {{by_design}}
 
+# Run the tests with QuickJS's 16-byte JSValue instead of the NaN-boxed one, in a separate target dir.
+test-wide *args:
+    CARGO_TARGET_DIR={{target}}/wide cargo test -p mozjs --features wide-jsvalue {{args}} -- {{by_design}}
+
 # Run the tests with autorelease pool statistics (`engine/pool_stats.rs`), in a separate target dir.
 test-pool-stats *args:
     QJS_POOL_STATS=1 CARGO_TARGET_DIR={{target}}/pool-stats cargo test -p mozjs {{args}} -- {{by_design}}
@@ -65,7 +69,7 @@ test262 *args: test262-fetch
     set -euo pipefail
     cd servo-quickjs/quickjs
     flags=(-O2 -g -fwrapv -fsanitize=address,undefined {{ubsan}} -fno-omit-frame-pointer -D_GNU_SOURCE
-           -DCONFIG_VERSION="\"$(cat VERSION)\"" -DCONFIG_DEBUGGER)
+           -DCONFIG_VERSION="\"$(cat VERSION)\"" -DCONFIG_DEBUGGER -DJS_NAN_BOX_CHECK_POINTERS)
     objs=()
     for f in quickjs dtoa libregexp libunicode cutils quickjs-libc run-test262; do
         {{clang}} "${flags[@]}" -c $f.c -o {{test262_dir}}/$f.o

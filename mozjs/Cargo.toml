@@ -26,6 +26,9 @@ debugger = ["servo-quickjs/debugger"]
 # QuickJS makes a rope of every concatenation, and a rope that reaches Rust panics in release builds
 # too: `just test-rope-stress`, or a Servo build (`--features js/rope-stress`) to run WPT with.
 rope-stress = ["servo-quickjs/rope-stress"]
+# QuickJS's 16-byte JSValue instead of the NaN-boxed one, for systems whose pointers may not fit on
+# 47 bits (`just test-wide`); Servo builds set `SERVO_QUICKJS_WIDE_JSVALUE=1` instead.
+wide-jsvalue = ["servo-quickjs/wide-jsvalue"]
 # Accepted for compatibility with Servo's feature forwarding; no effect on QuickJS.
 crown = []
 debugmozjs = []

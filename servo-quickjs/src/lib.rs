@@ -38,6 +38,21 @@ const FLOAT64_ADDEND: u64 = 0x7ff8000000000000 + ((-JS_TAG_FIRST as u64) << JS_N
 #[cfg(qjs_nan_boxing)]
 const PTR_MASK: u64 = (1 << JS_NAN_BOX_TAG_SHIFT) - 1;
 
+#[cfg(qjs_nan_boxing)]
+unsafe extern "C" {
+    fn JS_NanBoxPointerError(
+        ptr: *const ::std::os::raw::c_void,
+        what: *const ::std::os::raw::c_char,
+    ) -> !;
+}
+
+#[cfg(qjs_nan_boxing)]
+#[cold]
+#[inline(never)]
+fn nan_box_pointer_error(ptr: *mut ::std::os::raw::c_void) -> ! {
+    unsafe { JS_NanBoxPointerError(ptr, c"Rust".as_ptr()) }
+}
+
 /// Rust equivalents of the `JS_MKVAL`/`JS_VALUE_GET_*` macros.
 impl JSValue {
     #[cfg(qjs_nan_boxing)]
@@ -70,6 +85,23 @@ impl JSValue {
             u: ptr as u64,
             tag: tag as i64,
         }
+    }
+
+    /// `mkptr` for a pointer that QuickJS did not box before: it aborts, in every build, if the
+    /// pointer does not fit in a NaN-boxed value, as `JS_MKPTR` does.
+    #[cfg(qjs_nan_boxing)]
+    #[inline(always)]
+    pub fn mkptr_checked(tag: i32, ptr: *mut ::std::os::raw::c_void) -> JSValue {
+        if (ptr as u64 & !PTR_MASK) != 0 {
+            nan_box_pointer_error(ptr);
+        }
+        JSValue(((tag as u64) << JS_NAN_BOX_TAG_SHIFT) | ptr as u64)
+    }
+
+    #[cfg(not(qjs_nan_boxing))]
+    #[inline(always)]
+    pub fn mkptr_checked(tag: i32, ptr: *mut ::std::os::raw::c_void) -> JSValue {
+        Self::mkptr(tag, ptr)
     }
 
     /// `__JS_NewFloat64`: every NaN becomes the canonical one, as NaN boxing stores no other.

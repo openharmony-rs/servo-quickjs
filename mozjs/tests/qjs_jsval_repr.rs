@@ -9,6 +9,7 @@
 
 use std::cell::Cell;
 use std::ffi::c_void;
+use std::process::Command;
 use std::ptr;
 use std::sync::LazyLock;
 
@@ -307,4 +308,75 @@ fn magic_values() {
         eval(cx, global, "new record()", |_| {});
         assert_eq!(CONSTRUCTING.with(Cell::get), Some(true));
     });
+}
+
+/// NaN boxing keeps pointers on 47 bits; QuickJS checks heap, `mmap()` and stack addresses when a
+/// runtime is created (this test's runtime passed it), and every pointer when it is boxed.
+#[cfg(qjs_nan_boxing)]
+#[test]
+fn addresses_fit_in_47_bits() {
+    with_global(|_, _| {});
+    let fits = |p: *const c_void| (p as usize) >> 47 == 0;
+    let boxed = Box::new([0u8; 64]);
+    let large = vec![0u8; 64 << 20];
+    let local = 0u8;
+    assert!(fits(boxed.as_ptr().cast()));
+    assert!(fits(large.as_ptr().cast()));
+    assert!(fits(&local as *const u8 as *const c_void));
+    unsafe {
+        let map = libc::mmap(
+            ptr::null_mut(),
+            4096,
+            libc::PROT_NONE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+            -1,
+            0,
+        );
+        assert_ne!(map, libc::MAP_FAILED);
+        assert!(fits(map));
+        libc::munmap(map, 4096);
+    }
+    std::thread::spawn(move || {
+        let local = 0u8;
+        assert!(fits(&local as *const u8 as *const c_void));
+    })
+    .join()
+    .unwrap();
+}
+
+#[cfg(all(qjs_nan_boxing, debug_assertions))]
+#[test]
+#[should_panic(expected = "does not fit in a NaN-boxed value")]
+fn pointer_beyond_47_bits_panics() {
+    ObjectValue((1usize << 47) as *mut _);
+}
+
+#[cfg(qjs_nan_boxing)]
+#[test]
+#[ignore = "run by wide_private_pointer_aborts in a child process"]
+fn wide_private_pointer_child() {
+    std::hint::black_box(PrivateValue(
+        std::hint::black_box(1usize << 47) as *const c_void
+    ));
+}
+
+/// A private pointer that needs more than 47 bits aborts instead of losing its high bits.
+#[cfg(qjs_nan_boxing)]
+#[test]
+fn wide_private_pointer_aborts() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "wide_private_pointer_child",
+            "--ignored",
+            "--nocapture",
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains("0x800000000000, does not fit on the 47 bits"),
+        "{stderr}"
+    );
 }

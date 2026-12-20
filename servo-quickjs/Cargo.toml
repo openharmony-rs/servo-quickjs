@@ -19,6 +19,9 @@ debugger = []
 dump-leaks = []
 # Every concatenation of non-empty strings makes a rope (Q57), for tests.
 rope-stress = []
+# QuickJS's 16-byte JSValue instead of the NaN-boxed one (Q71), for systems whose pointers may not
+# fit on 47 bits. `SERVO_QUICKJS_WIDE_JSVALUE=1` selects it too.
+wide-jsvalue = []
 
 [build-dependencies]
 cc = "1.2"
