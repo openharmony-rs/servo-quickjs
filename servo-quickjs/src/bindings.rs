@@ -89,11 +89,12 @@ pub struct JSClass {
 }
 pub type JSClassID = u32;
 pub type JSAtom = u32;
-pub const JS_TAG_FIRST: _bindgen_ty_1 = -9;
-pub const JS_TAG_BIG_INT: _bindgen_ty_1 = -9;
-pub const JS_TAG_SYMBOL: _bindgen_ty_1 = -8;
-pub const JS_TAG_STRING: _bindgen_ty_1 = -7;
-pub const JS_TAG_STRING_ROPE: _bindgen_ty_1 = -6;
+pub const JS_TAG_FIRST: _bindgen_ty_1 = -8;
+pub const JS_TAG_UNUSED0: _bindgen_ty_1 = -8;
+pub const JS_TAG_BIG_INT: _bindgen_ty_1 = -7;
+pub const JS_TAG_SYMBOL: _bindgen_ty_1 = -6;
+pub const JS_TAG_STRING: _bindgen_ty_1 = -5;
+pub const JS_TAG_STRING_ROPE: _bindgen_ty_1 = -4;
 pub const JS_TAG_MODULE: _bindgen_ty_1 = -3;
 pub const JS_TAG_FUNCTION_BYTECODE: _bindgen_ty_1 = -2;
 pub const JS_TAG_OBJECT: _bindgen_ty_1 = -1;
@@ -113,8 +114,16 @@ pub struct JSRefCountHeader {
     pub ref_count: ::std::os::raw::c_int,
 }
 unsafe extern "C" {
+    #[link_name = "JS_VALUE_GET_FLOAT64__sys"]
+    pub fn JS_VALUE_GET_FLOAT64(v: JSValue) -> f64;
+}
+unsafe extern "C" {
     #[link_name = "__JS_NewFloat64__sys"]
     pub fn __JS_NewFloat64(ctx: *mut JSContext, d: f64) -> JSValue;
+}
+unsafe extern "C" {
+    #[link_name = "JS_VALUE_GET_NORM_TAG__sys"]
+    pub fn JS_VALUE_GET_NORM_TAG(v: JSValue) -> ::std::os::raw::c_int;
 }
 unsafe extern "C" {
     #[link_name = "JS_VALUE_IS_NAN__sys"]

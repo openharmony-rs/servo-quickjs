@@ -2,7 +2,9 @@
 
 // Static wrappers
 
+double JS_VALUE_GET_FLOAT64__sys(JSValue v) { return JS_VALUE_GET_FLOAT64(v); }
 JSValue __JS_NewFloat64__sys(JSContext *ctx, double d) { return __JS_NewFloat64(ctx, d); }
+int JS_VALUE_GET_NORM_TAG__sys(JSValue v) { return JS_VALUE_GET_NORM_TAG(v); }
 int JS_VALUE_IS_NAN__sys(JSValue v) { return JS_VALUE_IS_NAN(v); }
 const char * JS_AtomToCString__sys(JSContext *ctx, JSAtom atom) { return JS_AtomToCString(ctx, atom); }
 JSValue JS_NewBool__sys(JSContext *ctx, int val) { return JS_NewBool(ctx, val); }
