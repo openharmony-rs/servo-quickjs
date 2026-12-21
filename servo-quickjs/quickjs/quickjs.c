@@ -25779,7 +25779,14 @@ static JSGlobalVar *find_lexical_global_var(JSFunctionDef *fd, JSAtom name)
 static int find_lexical_decl(JSContext *ctx, JSFunctionDef *fd, JSAtom name,
                              int scope_idx, BOOL check_catch_var)
 {
-    while (scope_idx >= 0) {
+    JSNameIndexEntry *e;
+    int first = 0;
+
+    /* Servo: while parsing, a scope chain only links to older variables, so it is walked
+       down to the first variable with that name, or not at all if there is none (Q83) */
+    if (find_var_entry(fd, name, &e))
+        first = e ? e->first : fd->var_count;
+    while (scope_idx >= first) {
         JSVarDef *vd = &fd->vars[scope_idx];
         if (vd->var_name == name &&
             (vd->is_lexical || (vd->var_kind == JS_VAR_CATCH &&
