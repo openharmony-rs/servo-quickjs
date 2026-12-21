@@ -85,7 +85,8 @@ fn global_class_and_global_this() {
         let rt = JS_NewRuntime();
         let mut class_id: JSClassID = 0;
         JS_NewClassID(&mut class_id);
-        let exotic = Box::leak(Box::new(JSClassExoticMethods {
+        // The class keeps a pointer to its methods until the runtime is freed.
+        let exotic = Box::into_raw(Box::new(JSClassExoticMethods {
             get_own_property: Some(get_own_property),
             get_own_property_names: Some(get_own_property_names),
             ..Default::default()
@@ -160,5 +161,6 @@ fn global_class_and_global_this() {
         JS_RunGC(rt);
         assert_eq!(FINALIZED.load(Ordering::SeqCst), 1);
         JS_FreeRuntime(rt);
+        drop(Box::from_raw(exotic));
     }
 }
