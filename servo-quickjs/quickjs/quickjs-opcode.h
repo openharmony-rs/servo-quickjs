@@ -364,6 +364,9 @@ DEF(typeof_is_undefined, 1, 1, 1, none)
 DEF( typeof_is_function, 1, 1, 1, none)
 #endif
 
+DEF(dup_strict_eq_i32, 5, 1, 2, i32) /* Servo: dup push_i32 strict_eq, as in switch cases (Q75) */
+DEF(dup_strict_eq_atom, 5, 1, 2, atom) /* Servo: dup push_atom_value strict_eq (Q75) */
+
 #undef DEF
 #undef def
 #endif  /* DEF */
