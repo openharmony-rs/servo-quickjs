@@ -16922,6 +16922,49 @@ static BOOL js_strict_eq2(JSContext *ctx, JSValueConst op1, JSValueConst op2,
     return res;
 }
 
+/* Servo (Q75): v === k for a value that is not an int (OP_dup_strict_eq_i32); out of
+   line, since inlining the float compare makes the interpreter loop spill registers */
+static no_inline BOOL js_strict_eq_i32(JSValueConst v, int32_t k)
+{
+    uint32_t tag = JS_VALUE_GET_NORM_TAG(v);
+    if (tag == JS_TAG_INT)
+        return JS_VALUE_GET_INT(v) == k;
+    if (tag == JS_TAG_FLOAT64)
+        return JS_VALUE_GET_FLOAT64(v) == k;
+    return FALSE;
+}
+
+/* Servo (Q75): v === the string of 'atom' (OP_dup_strict_eq_atom); -1 on exception */
+static int js_strict_eq_atom(JSContext *ctx, JSValueConst v, JSAtom atom)
+{
+    JSValue a;
+    int res;
+
+    if (!__JS_AtomIsTaggedInt(atom)) {
+        JSString *pa = ctx->rt->atom_array[atom];
+        if (pa->atom_type == JS_ATOM_TYPE_STRING) {
+            uint32_t tag = JS_VALUE_GET_NORM_TAG(v);
+            if (tag == JS_TAG_STRING) {
+                JSString *p = JS_VALUE_GET_STRING(v);
+                if (p == pa)
+                    return TRUE;
+                /* two string atoms with the same contents are the same atom */
+                if (p->atom_type == JS_ATOM_TYPE_STRING)
+                    return FALSE;
+                return js_string_eq(ctx, p, pa);
+            }
+            if (!tag_is_string(tag))
+                return FALSE;
+        }
+    }
+    a = JS_AtomToValue(ctx, atom);
+    if (JS_IsException(a))
+        return -1;
+    res = js_strict_eq2(ctx, v, a, JS_EQ_STRICT);
+    JS_FreeValue(ctx, a);
+    return res;
+}
+
 static BOOL js_strict_eq(JSContext *ctx, JSValueConst op1, JSValueConst op2)
 {
     return js_strict_eq2(ctx, op1, op2, JS_EQ_STRICT);
@@ -21737,6 +21780,27 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
 
             OP_CMP_STRICT_EQ(OP_strict_eq, 0);
             OP_CMP_STRICT_EQ(OP_strict_neq, 1);
+
+        CASE(OP_dup_strict_eq_i32): /* Servo (Q75) */
+            {
+                BOOL res;
+                if (JS_VALUE_GET_TAG(sp[-1]) == JS_TAG_INT)
+                    res = JS_VALUE_GET_INT(sp[-1]) == get_i32(pc);
+                else
+                    res = js_strict_eq_i32(sp[-1], get_i32(pc));
+                pc += 4;
+                *sp++ = JS_NewBool(ctx, res);
+            }
+            BREAK;
+        CASE(OP_dup_strict_eq_atom): /* Servo (Q75) */
+            {
+                int res = js_strict_eq_atom(ctx, sp[-1], get_u32(pc));
+                pc += 4;
+                if (unlikely(res < 0))
+                    goto exception;
+                *sp++ = JS_NewBool(ctx, res);
+            }
+            BREAK;
 
         CASE(OP_in):
             sf->cur_pc = pc;
@@ -38265,6 +38329,27 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
             if (OPTIMIZE) {
                 /* Transformation: dup put_x(n) drop -> put_x(n) */
                 int op1, line2 = -1;
+                /* Servo (Q75): the case tests of switch statements:
+                   dup push_i32(k) strict_eq -> dup_strict_eq_i32(k)
+                   dup push_atom_value(a) strict_eq -> dup_strict_eq_atom(a), for string atoms */
+                if (code_match(&cc, pos_next, OP_push_i32, OP_strict_eq, -1)) {
+                    if (cc.line_num >= 0) line_num = cc.line_num;
+                    add_pc2line_info(s, bc_out.size, line_num);
+                    dbuf_putc(&bc_out, OP_dup_strict_eq_i32);
+                    dbuf_put_u32(&bc_out, cc.label);
+                    pos_next = cc.pos;
+                    break;
+                }
+                if (code_match(&cc, pos_next, OP_push_atom_value, OP_strict_eq, -1) &&
+                    !__JS_AtomIsTaggedInt(cc.atom) &&
+                    ctx->rt->atom_array[cc.atom]->atom_type == JS_ATOM_TYPE_STRING) {
+                    if (cc.line_num >= 0) line_num = cc.line_num;
+                    add_pc2line_info(s, bc_out.size, line_num);
+                    dbuf_putc(&bc_out, OP_dup_strict_eq_atom);
+                    dbuf_put_u32(&bc_out, cc.atom);
+                    pos_next = cc.pos;
+                    break;
+                }
                 /* Transformation: dup put_x(n) -> set_x(n) */
                 if (code_match(&cc, pos_next, M4(OP_put_loc, OP_put_loc_check, OP_put_arg, OP_put_var_ref), -1, -1)) {
                     if (cc.line_num >= 0) line_num = cc.line_num;
@@ -40650,9 +40735,9 @@ typedef enum BCTagEnum {
 } BCTagEnum;
 
 #ifdef CONFIG_DEBUGGER
-#define BC_VERSION 6 /* Servo: OP_breakpoint renumbered the opcodes after it (Q45) */
+#define BC_VERSION 10 /* Servo: OP_breakpoint renumbered the opcodes after it (Q45), fused case tests (Q75) */
 #else
-#define BC_VERSION 5
+#define BC_VERSION 9 /* Servo: fused case tests (Q75); 7 and 8 were taken by builds with inline caches */
 #endif
 
 typedef struct BCWriterState {
