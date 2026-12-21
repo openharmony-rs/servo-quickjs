@@ -288,6 +288,7 @@ def(get_array_el_opt_chain, 1, 2, 1, none) /* emitted in phase 1, removed in pha
 def( set_class_name, 5, 1, 1, u32) /* emitted in phase 1, removed in phase 2 */
 
 def(       line_num, 5, 0, 0, u32) /* emitted in phase 1, removed in phase 3 */
+def(call_method_hint, 2, 0, 0, u8) /* Servo: the opcode of the next call_method, emitted in phase 1, removed in phase 3 (Q79) */
 
 #if SHORT_OPCODES
 DEF(    push_minus1, 1, 0, 1, none_int)
@@ -366,6 +367,7 @@ DEF( typeof_is_function, 1, 1, 1, none)
 
 DEF(dup_strict_eq_i32, 5, 1, 2, i32) /* Servo: dup push_i32 strict_eq, as in switch cases (Q75) */
 DEF(dup_strict_eq_atom, 5, 1, 2, atom) /* Servo: dup push_atom_value strict_eq (Q75) */
+DEF(call_method_char_code_at, 3, 2, 1, npop) /* Servo: call_method of a charCodeAt property, one argument (Q79) */
 
 #undef DEF
 #undef def

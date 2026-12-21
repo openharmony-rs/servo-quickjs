@@ -19032,6 +19032,62 @@ static int js_native_call_hook(JSContext *ctx, JSObject *p)
 }
 #endif
 
+static JSValue js_string_charCodeAt(JSContext *ctx, JSValueConst this_val,
+                                     int argc, JSValueConst *argv);
+
+/* Servo (Q79): sp[-3].charCodeAt(sp[-1]) if sp[-2] is String.prototype.charCodeAt,
+   whose call no hook needs to see, sp[-3] a string or a rope (linearized as the
+   builtin does) and sp[-1] an int: frees the callee and the string and leaves
+   the result in sp[-3]. 0, with nothing done, otherwise, and also where the
+   call would poll the interrupt handler or reach the stack limit, so that
+   call_method does that; -1 on exception. Out of line, so that the interpreter
+   loop keeps its registers. */
+static no_inline int js_call_char_code_at(JSContext *ctx, JSValue *sp)
+{
+    JSValue str = JS_UNDEFINED, ret;
+    JSObject *f;
+    JSString *p;
+    uint32_t idx;
+
+    if (JS_VALUE_GET_TAG(sp[-2]) != JS_TAG_OBJECT ||
+        JS_VALUE_GET_TAG(sp[-1]) != JS_TAG_INT)
+        return 0;
+    f = JS_VALUE_GET_OBJ(sp[-2]);
+    if (f->class_id != JS_CLASS_C_FUNCTION ||
+        f->u.cfunc.c_function.generic != js_string_charCodeAt)
+        return 0;
+#ifdef CONFIG_DEBUGGER
+    if (ctx->rt->native_call_hook)
+        return 0;
+#endif
+    /* the poll of a call, unless it calls the handler; 4096 bytes are more
+       than the frames of JS_CallInternal() and js_call_c_function() */
+    if (ctx->interrupt_counter <= 1 ||
+        js_check_stack_overflow(ctx->rt, 4096))
+        return 0;
+    ctx->interrupt_counter--;
+    if (JS_VALUE_GET_TAG(sp[-3]) == JS_TAG_STRING) {
+        p = JS_VALUE_GET_STRING(sp[-3]);
+    } else if (JS_VALUE_GET_TAG(sp[-3]) == JS_TAG_STRING_ROPE) {
+        str = js_linearize_string_rope(ctx, JS_DupValue(ctx, sp[-3]));
+        if (JS_IsException(str))
+            return -1;
+        p = JS_VALUE_GET_STRING(str);
+    } else {
+        ctx->interrupt_counter++;
+        return 0;
+    }
+    idx = JS_VALUE_GET_INT(sp[-1]);
+    ret = JS_NAN;
+    if (idx < p->len)
+        ret = JS_NewInt32(ctx, string_get(p, idx));
+    JS_FreeValueRT(ctx->rt, str);
+    JS_FreeValueRT(ctx->rt, sp[-2]);
+    JS_FreeValueRT(ctx->rt, sp[-3]);
+    sp[-3] = ret;
+    return 1;
+}
+
 #ifdef OPCODE_ASM_LABEL
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-label"
@@ -19559,6 +19615,34 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 sp -= call_argc + 2;
                 *sp++ = ret_val;
             }
+            BREAK;
+        CASE(OP_call_method_char_code_at): /* Servo (Q79) */
+            {
+                int ret = js_call_char_code_at(ctx, sp);
+                if (ret > 0) {
+                    pc += 2;
+                    sp -= 2;
+                    BREAK;
+                }
+                if (ret < 0) {
+                    pc += 2;
+                    goto exception;
+                }
+            }
+            /* a call_method, without jumping into its handler, which keeps
+               the dispatch as it is */
+            call_argc = get_u16(pc);
+            pc += 2;
+            call_argv = sp - call_argc;
+            sf->cur_pc = pc;
+            ret_val = JS_CallInternal(ctx, call_argv[-1], call_argv[-2],
+                                      JS_UNDEFINED, call_argc, call_argv, 0);
+            if (unlikely(JS_IsException(ret_val)))
+                goto exception;
+            for(i = -2; i < call_argc; i++)
+                JS_FreeValue(ctx, call_argv[i]);
+            sp -= call_argc + 2;
+            *sp++ = ret_val;
             BREAK;
         CASE(OP_array_from):
             call_argc = get_u16(pc);
@@ -29489,6 +29573,20 @@ static void optional_chain_test(JSParseState *s, int *poptional_chaining_label,
 }
 
 /* allowed parse_flags: PF_POSTFIX_CALL */
+/* Servo (Q79): the opcode for a method call of the property 'atom' with 'argc'
+   arguments */
+static int js_method_call_op(JSContext *ctx, JSAtom atom, int argc)
+{
+    JSString *p;
+
+    if (argc != 1 || __JS_AtomIsTaggedInt(atom))
+        return OP_call_method;
+    p = ctx->rt->atom_array[atom];
+    if (!p->is_wide_char && p->len == 10 && !memcmp(p->u.str8, "charCodeAt", 10))
+        return OP_call_method_char_code_at;
+    return OP_call_method;
+}
+
 static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
 {
     FuncCallType call_type;
@@ -29787,6 +29885,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
             goto parse_func_call2;
         } else if (s->token.val == '(' && accept_lparen) {
             int opcode, arg_count, drop_count;
+            JSAtom call_atom = JS_ATOM_NULL; /* Servo (Q79) */
 
             /* function call */
         parse_func_call:
@@ -29796,8 +29895,10 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
 
             if (call_type == FUNC_CALL_NORMAL) {
             parse_func_call2:
+                call_atom = JS_ATOM_NULL;
                 switch(opcode = get_prev_opcode(fd)) {
                 case OP_get_field:
+                    call_atom = get_u32(fd->byte_code.buf + fd->last_opcode_pos + 1); /* Servo (Q79) */
                     /* keep the object on the stack */
                     fd->byte_code.buf[fd->last_opcode_pos] = OP_get_field2;
                     drop_count = 2;
@@ -30041,6 +30142,16 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                 case OP_scope_get_private_field:
                 case OP_get_array_el:
                 case OP_scope_get_ref:
+                    /* Servo (Q79): the label resolver makes the hint and the
+                       call_method one instruction; until then opcodes past
+                       OP_nop mean the temporary ones */
+                    if (opcode == OP_get_field && call_type == FUNC_CALL_NORMAL) {
+                        int op1 = js_method_call_op(s->ctx, call_atom, arg_count);
+                        if (op1 != OP_call_method) {
+                            emit_op(s, OP_call_method_hint);
+                            emit_u8(s, op1);
+                        }
+                    }
                     emit_op(s, OP_call_method);
                     emit_u16(s, arg_count);
                     break;
@@ -37844,6 +37955,18 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
             }
             break;
 
+        case OP_call_method_hint: /* Servo (Q79) */
+            /* a call_method before a return stays one, for its tail call */
+            if (bc_buf[pos_next] == OP_call_method &&
+                !code_match(&cc, pos_next + opcode_info[OP_call_method].size,
+                            OP_return, -1)) {
+                add_pc2line_info(s, bc_out.size, line_num);
+                dbuf_putc(&bc_out, bc_buf[pos + 1]);
+                dbuf_put_u16(&bc_out, get_u16(bc_buf + pos_next + 1));
+                pos_next += opcode_info[OP_call_method].size;
+            }
+            break;
+
         case OP_call:
         case OP_call_method:
             {
@@ -40681,9 +40804,9 @@ typedef enum BCTagEnum {
 } BCTagEnum;
 
 #ifdef CONFIG_DEBUGGER
-#define BC_VERSION 10 /* Servo: OP_breakpoint renumbered the opcodes after it (Q45), fused case tests (Q75) */
+#define BC_VERSION 12 /* Servo: OP_breakpoint renumbered the opcodes after it (Q45), fused case tests (Q75), charCodeAt calls (Q79) */
 #else
-#define BC_VERSION 9 /* Servo: fused case tests (Q75); 7 and 8 were taken by builds with inline caches */
+#define BC_VERSION 11 /* Servo: fused case tests (Q75), charCodeAt calls (Q79); 7 and 8 were taken by builds with inline caches */
 #endif
 
 typedef struct BCWriterState {
@@ -66200,6 +66323,7 @@ JSCallKind JS_GetScriptCall(JSRuntime *rt, JSValueConst script, uint32_t pc, int
         return JS_CALL_FUNCTION;
     case OP_call_method:
     case OP_tail_call_method:
+    case OP_call_method_char_code_at: /* Servo (Q79) */
         *pargc = get_u16(b->byte_code_buf + pc + 1);
         return JS_CALL_METHOD;
     case OP_call_constructor:
