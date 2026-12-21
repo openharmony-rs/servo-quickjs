@@ -64465,6 +64465,20 @@ JSContext *JS_GetScriptRealm(JSValueConst script)
     return ((JSFunctionBytecode *)JS_VALUE_GET_PTR(script))->realm;
 }
 
+/* Servo: the code of a function written in JavaScript (Q47), built without
+   CONFIG_DEBUGGER too */
+JSValueConst JS_GetFunctionScript(JSValueConst func)
+{
+    JSObject *p;
+
+    if (JS_VALUE_GET_TAG(func) != JS_TAG_OBJECT)
+        return JS_UNDEFINED;
+    p = JS_VALUE_GET_OBJ(func);
+    if (!js_class_has_bytecode(p->class_id))
+        return JS_UNDEFINED;
+    return JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, p->u.func.function_bytecode);
+}
+
 #ifdef CONFIG_DEBUGGER
 /* Servo: breakpoints (Q45) */
 
@@ -64665,18 +64679,6 @@ int JS_SetFrameVariable(JSContext *ctx, JSStackFrame *sf, JSVariableKind kind, i
     }
     set_value(ctx, slot, val);
     return 0;
-}
-
-JSValueConst JS_GetFunctionScript(JSValueConst func)
-{
-    JSObject *p;
-
-    if (JS_VALUE_GET_TAG(func) != JS_TAG_OBJECT)
-        return JS_UNDEFINED;
-    p = JS_VALUE_GET_OBJ(func);
-    if (!js_class_has_bytecode(p->class_id))
-        return JS_UNDEFINED;
-    return JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, p->u.func.function_bytecode);
 }
 
 JSCallKind JS_GetScriptCall(JSRuntime *rt, JSValueConst script, uint32_t pc, int *pargc)

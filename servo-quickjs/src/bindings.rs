@@ -1794,6 +1794,9 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub fn JS_GetScriptRealm(script: JSValue) -> *mut JSContext;
 }
+unsafe extern "C" {
+    pub fn JS_GetFunctionScript(func: JSValue) -> JSValue;
+}
 pub type JSBreakpointHandler = ::std::option::Option<
     unsafe extern "C" fn(
         ctx: *mut JSContext,
@@ -1960,9 +1963,6 @@ unsafe extern "C" {
         idx: ::std::os::raw::c_int,
         val: JSValue,
     ) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn JS_GetFunctionScript(func: JSValue) -> JSValue;
 }
 pub const JS_CALL_NONE: JSCallKind = 0;
 pub const JS_CALL_FUNCTION: JSCallKind = 1;

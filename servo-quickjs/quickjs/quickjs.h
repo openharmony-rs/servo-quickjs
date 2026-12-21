@@ -1242,6 +1242,9 @@ JSModuleDef *JS_GetScriptModule(JSValueConst script);
 /* Servo: the realm whose global a script's code runs in (the realm it was
    compiled in), or NULL if 'script' is not code. */
 JSContext *JS_GetScriptRealm(JSValueConst script);
+/* Servo (Q47): the code of a function written in JavaScript (borrowed), or
+   JS_UNDEFINED. Built without CONFIG_DEBUGGER too. */
+JSValueConst JS_GetFunctionScript(JSValueConst func);
 #ifdef CONFIG_DEBUGGER
 /* Servo (debugger): breakpoints (Q45). JS_SetBreakpoint() makes the instruction at
    offset 'pc' of 'script' (JS_TAG_FUNCTION_BYTECODE) call the breakpoint handler
@@ -1340,8 +1343,6 @@ int JS_GetFrameVariable(JSContext *ctx, JSStackFrame *sf, JSVariableKind kind, i
 /* consumes 'val' */
 int JS_SetFrameVariable(JSContext *ctx, JSStackFrame *sf, JSVariableKind kind, int idx,
                         JSValue val);
-/* the code of a function written in JavaScript (borrowed), or JS_UNDEFINED */
-JSValueConst JS_GetFunctionScript(JSValueConst func);
 /* the call the instruction at 'pc' makes, with its number of arguments (-1 if
    they are spread) */
 typedef enum JSCallKind {
