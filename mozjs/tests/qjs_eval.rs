@@ -13,7 +13,9 @@ use mozjs::jsapi::{
 };
 use mozjs::jsval::{Int32Value, JSVal, ObjectValue, UndefinedValue};
 use mozjs::rooted;
-use mozjs::rust::wrappers2::{Call, CompileFunction, JS_NewGlobalObject, JS_SetProperty};
+use mozjs::rust::wrappers2::{
+    Call, CompileFunction, GetGCHeapUsage, JS_NewGlobalObject, JS_SetProperty,
+};
 use mozjs::rust::{
     evaluate_script, transform_u16_to_source_text, CompileOptionsWrapper, EnvironmentChain,
     HandleObject, JSEngine, JSEngineHandle, RealmOptions, Runtime, SIMPLE_GLOBAL_CLASS,
@@ -185,4 +187,106 @@ fn the_name_of_a_compiled_function_is_not_bound_in_its_scope() {
         // Assigning to the name assigns to the global.
         assert!(is(cx, "assigns() === 'number' && onload === 7"));
     }
+}
+
+/// The bytes of the heap of a new runtime that each of `COUNT` calls of `f` with a global leaves
+/// allocated, after one call that is not counted.
+fn retained(f: impl Fn(&mut mozjs::context::JSContext, HandleObject, usize)) -> i64 {
+    const COUNT: usize = 100;
+    let mut runtime = Runtime::new(engine());
+    let cx = runtime.cx();
+    unsafe {
+        rooted!(&in(cx) let global = JS_NewGlobalObject(
+            cx,
+            &SIMPLE_GLOBAL_CLASS,
+            ptr::null_mut(),
+            OnNewGlobalHookOption::FireOnNewGlobalHook,
+            &*RealmOptions::default(),
+        ));
+        let mut realm = mozjs::realm::AutoRealm::new_from_handle(cx, global.handle());
+        let cx = &mut *realm;
+        eval(cx, global.handle(), "var kept = [];");
+        f(cx, global.handle(), COUNT);
+        let settle = |cx: &mut mozjs::context::JSContext| {
+            mozjs::quickjs::drain_pool_and_gc();
+            GetGCHeapUsage(cx) as i64
+        };
+        let before = settle(cx);
+        for i in 0..COUNT {
+            f(cx, global.handle(), i);
+        }
+        (settle(cx) - before) / COUNT as i64
+    }
+}
+
+/// Evaluates `source` at `line`.
+fn script(
+    line: u32,
+    source: &str,
+) -> impl Fn(&mut mozjs::context::JSContext, HandleObject, usize) + '_ {
+    move |cx, global, _| {
+        rooted!(&in(cx) let mut rval = UndefinedValue());
+        let options = CompileOptionsWrapper::new(cx, c"page.html".to_owned(), line);
+        evaluate_script(cx, global, source, rval.handle_mut(), options).unwrap();
+    }
+}
+
+/// Compiles an event handler at `line` and keeps it in a global property.
+fn handler(line: u32) -> impl Fn(&mut mozjs::context::JSContext, HandleObject, usize) {
+    move |cx, global, i| unsafe {
+        let body: Vec<u16> = "return event.type;".encode_utf16().collect();
+        let args = [c"event".as_ptr()];
+        let chain = EnvironmentChain::new(cx, SupportUnscopables::Yes);
+        let options = CompileOptionsWrapper::new(cx, c"page.html".to_owned(), line);
+        let fun = CompileFunction(
+            cx,
+            chain.get(),
+            options.ptr,
+            c"onclick".as_ptr(),
+            1,
+            args.as_ptr(),
+            &mut transform_u16_to_source_text(&body),
+        );
+        assert!(!fun.is_null());
+        rooted!(&in(cx) let fun = ObjectValue(JS_GetFunctionObject(fun)));
+        let name = std::ffi::CString::new(format!("h{i:04}")).unwrap();
+        assert!(JS_SetProperty(cx, global, name.as_ptr(), fun.handle()));
+    }
+}
+
+/// Functions that outlive their script keep their own text, not the script's: not the newlines
+/// before a script or an event handler that place it at its line, nor the text outside them.
+#[test]
+fn surviving_functions_keep_their_text_only() {
+    let inline = "kept.push(function handler(e) { return e.type; });";
+    let first = retained(script(1, inline));
+    let late = retained(script(20_000, inline));
+    assert!(
+        late <= first + 16,
+        "line 1: {first} bytes, line 20000: {late} bytes"
+    );
+
+    let first = retained(handler(2));
+    let late = retained(handler(20_000));
+    assert!(
+        late <= first + 16,
+        "line 2: {first} bytes, line 20000: {late} bytes"
+    );
+
+    let mut data = String::from("var data = [");
+    for i in 0..4000 {
+        data.push_str(&format!("\"item-{i:05}-padding-padding\","));
+    }
+    data.push_str("0]; data = null;\n");
+    let with_data = retained(script(1, &format!("{data}{inline}")));
+    let data_only = retained(script(1, &format!("{data}kept.push(null);")));
+    let alone = retained(script(1, inline));
+    // The build with 16-byte values keeps about 2 KB more for a function after the data, as it did
+    // when each function had a copy of its text.
+    assert!(
+        with_data <= data_only + alone + 4096,
+        "{} bytes of data, then the function: {with_data} bytes; the data: {data_only} bytes; \
+         the function: {alone} bytes",
+        data.len()
+    );
 }

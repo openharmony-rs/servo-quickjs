@@ -352,7 +352,7 @@ fn damaged_encodings_are_rejected() {
         let stencil = compile(cx, &options, SOURCE, false);
         let bytes = encode(cx, *stencil).unwrap();
         // Magic, format version, kind and flags.
-        for (offset, value) in [(0, b'X'), (4, 2), (6, 2), (7, 0x80)] {
+        for (offset, value) in [(0, b'X'), (4, 0xff), (6, 2), (7, 0x80)] {
             let mut damaged = bytes.clone();
             damaged[offset] = value;
             assert_eq!(
@@ -444,5 +444,143 @@ fn off_thread_forms() {
             mRawPtr: decoded,
         });
         assert_eq!(run(cx, &options, &decoded).to_int32(), 42);
+    });
+}
+
+fn encode_without_source(cx: &mut JSContext, stencil: *mut Stencil) -> Vec<u8> {
+    let (mut data, mut len) = (ptr::null_mut(), 0);
+    unsafe {
+        assert_eq!(
+            mozjs::quickjs::encode_stencil_without_source(
+                cx.raw_cx(),
+                stencil,
+                &mut data,
+                &mut len
+            ),
+            TranscodeResult::Ok
+        );
+        let bytes = std::slice::from_raw_parts(data, len).to_vec();
+        FreeTranscodeBuffer(data, len);
+        bytes
+    }
+}
+
+/// Decodes `bytes`, given `text`.
+fn decode_given(
+    cx: &mut JSContext,
+    options: &CompileOptionsWrapper,
+    bytes: &[u8],
+    text: &str,
+) -> Result<OwnedStencil, TranscodeResult> {
+    let mut stencil = ptr::null_mut();
+    let result = unsafe {
+        mozjs::quickjs::decode_stencil_with_source(
+            cx.raw_cx(),
+            options.ptr,
+            bytes.as_ptr(),
+            bytes.len(),
+            text,
+            &mut stencil,
+        )
+    };
+    if result != TranscodeResult::Ok {
+        assert!(stencil.is_null());
+        return Err(result);
+    }
+    Ok(unsafe {
+        OwnedStencil::from_raw(already_AddRefed {
+            _phantom_0: Default::default(),
+            mRawPtr: stencil,
+        })
+    })
+}
+
+/// The text given to a decoder of an encoding without it must have the encoded text's length:
+/// another is rejected by the decoder.
+#[test]
+fn given_text_has_the_encoded_length() {
+    with_global(|cx| unsafe {
+        let options = CompileOptionsWrapper::new(cx, c"https://example.com/t.js".to_owned(), 1);
+        let stencil = compile(cx, &options, SOURCE, false);
+        let without = encode_without_source(cx, *stencil);
+        let longer = format!("{SOURCE} ");
+        for text in [&longer[..], &SOURCE[..SOURCE.len() - 1], ""] {
+            assert_eq!(
+                decode_given(cx, &options, &without, text).err(),
+                Some(TranscodeResult::Failure_BadDecode)
+            );
+            assert!(!JS_IsExceptionPending(cx));
+        }
+        let decoded = decode_given(cx, &options, &without, SOURCE).unwrap();
+        assert_eq!(run(cx, &options, &decoded).to_int32(), 42);
+    });
+}
+
+/// An encoding without the script's text has none of it: neither the stencil's part nor the
+/// bytecode, whose functions only keep their ranges.
+#[test]
+fn encoding_without_text_has_none() {
+    const MARKED: &str = "function f() { /* the text of f */ return 1; }\nf();\n";
+    with_global(|cx| {
+        let options = CompileOptionsWrapper::new(cx, c"https://example.com/m.js".to_owned(), 1);
+        let marker = b"the text of f";
+        let has_marker = |bytes: &[u8]| bytes.windows(marker.len()).any(|w| w == marker);
+        let stencil = compile(cx, &options, MARKED, false);
+        let with_text = encode(cx, *stencil).unwrap();
+        let without = encode_without_source(cx, *stencil);
+        assert!(has_marker(&with_text));
+        assert!(!has_marker(&without));
+        assert_eq!(with_text.len() - without.len(), MARKED.len());
+    });
+}
+
+/// Functions keep their source through an encoding with the script's text, and through one
+/// without it when the decoder is given the text (patch Q81).
+#[test]
+fn function_source_survives_transcoding() {
+    const TO_STRING: &str = "function f(a) { return a * 2; }\n\
+                             f.toString() === 'function f(a) { return a * 2; }';\n";
+    with_global(|cx| unsafe {
+        let options = CompileOptionsWrapper::new(cx, c"https://example.com/f.js".to_owned(), 3);
+        let stencil = compile(cx, &options, TO_STRING, false);
+        let with_text = encode(cx, *stencil).unwrap();
+        let decoded = decode(cx, &options, &with_text).unwrap();
+        assert!(run(cx, &options, &decoded).to_boolean());
+
+        let mut data = ptr::null_mut();
+        let mut len = 0;
+        assert_eq!(
+            mozjs::quickjs::encode_stencil_without_source(
+                cx.raw_cx(),
+                *stencil,
+                &mut data,
+                &mut len
+            ),
+            TranscodeResult::Ok
+        );
+        let without = std::slice::from_raw_parts(data, len).to_vec();
+        FreeTranscodeBuffer(data, len);
+        assert_eq!(without.len() + TO_STRING.len(), with_text.len());
+        assert_eq!(
+            decode(cx, &options, &without).err(),
+            Some(TranscodeResult::Failure_BadDecode)
+        );
+        let mut decoded = ptr::null_mut();
+        assert_eq!(
+            mozjs::quickjs::decode_stencil_with_source(
+                cx.raw_cx(),
+                options.ptr,
+                without.as_ptr(),
+                without.len(),
+                TO_STRING,
+                &mut decoded
+            ),
+            TranscodeResult::Ok
+        );
+        let decoded = OwnedStencil::from_raw(already_AddRefed {
+            _phantom_0: Default::default(),
+            mRawPtr: decoded,
+        });
+        assert!(run(cx, &options, &decoded).to_boolean());
     });
 }

@@ -272,6 +272,42 @@ pub fn obj_usage() -> (usize, usize) {
     }
 }
 
+/// Encodes a stencil like `EncodeStencil_C`, but without the script's text (patch Q81), only its
+/// length: the encoding can then only be decoded by `decode_stencil_with_source`, given the same
+/// text. For an embedder that has the script's text when it decodes, such as a cache whose entries
+/// are validated against the script's body.
+///
+/// # Safety
+/// As `EncodeStencil_C`: `cx` and `stencil` must be live; on success the caller frees
+/// `*out_data` with `FreeTranscodeBuffer`.
+pub unsafe fn encode_stencil_without_source(
+    cx: *mut crate::jsapi::JSContext,
+    stencil: *mut crate::jsapi::JS::Stencil,
+    out_data: *mut *mut u8,
+    out_len: *mut usize,
+) -> crate::jsapi::JS::TranscodeResult {
+    crate::engine::encode_stencil(cx, stencil, true, out_data, out_len)
+}
+
+/// Decodes what `encode_stencil_without_source` (or `EncodeStencil_C`) encoded, given the
+/// script's text, which must be the text the stencil was compiled from. Only its length is
+/// checked (`Failure_BadDecode` if it is not the encoded text's): with any other text of that
+/// length the functions' `toString` returns parts of it, so the caller makes sure it is the
+/// same text, as a cache that checks a hash of the script's body does.
+///
+/// # Safety
+/// As `DecodeStencil_C`.
+pub unsafe fn decode_stencil_with_source(
+    cx: *mut crate::jsapi::JSContext,
+    options: *const crate::jsapi::JS::ReadOnlyCompileOptions,
+    data: *const u8,
+    len: usize,
+    source: &str,
+    out_stencil: *mut *mut crate::jsapi::JS::Stencil,
+) -> crate::jsapi::JS::TranscodeResult {
+    crate::engine::decode_stencil_with_text(cx, options, data, len, source.as_bytes(), out_stencil)
+}
+
 /// The live JSObject and DOM stub counts and byte sizes, in the order
 /// `(obj_count, obj_size, dom_stub_count, dom_stub_size)`, or all zeroes when the current
 /// thread has no live runtime.

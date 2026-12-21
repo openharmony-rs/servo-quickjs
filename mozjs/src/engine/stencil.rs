@@ -38,18 +38,39 @@ struct Stencil {
     bytecode: Box<[u8]>,
     kind: StencilKind,
     muted_errors: bool,
-    /// What debuggers are told about the script when it is instantiated. A stencil decoded
-    /// without it is instantiated directly from bytecode.
-    #[cfg(qjs_debugger)]
+    /// The script's text, which the bytecode's functions refer to for `toString` (patch Q81) and
+    /// debuggers are told about. A stencil decoded without it gets functions without source.
     source: Option<ScriptSource>,
 }
 
-#[cfg(qjs_debugger)]
+#[cfg_attr(not(qjs_debugger), allow(dead_code))]
 struct ScriptSource {
     url: CString,
     lineno: u32,
-    text: Box<[u8]>,
+    /// What QuickJS parsed: the text after `lineno - 1` newlines, with a NUL at the end
+    /// (`source_buffer`).
+    buffer: Box<[u8]>,
     introduction_type: Option<&'static CStr>,
+}
+
+impl ScriptSource {
+    fn text(&self) -> &[u8] {
+        &self.buffer[self.lineno.saturating_sub(1) as usize..self.buffer.len() - 1]
+    }
+
+    /// Gives the functions of `code`, as read from the stencil's bytecode, the text; false with
+    /// an exception pending if that fails.
+    ///
+    /// # Safety
+    /// `ctx` is a realm of the calling thread's runtime, and `code` a script or module it read.
+    unsafe fn attach(&self, ctx: *mut q::JSContext, code: q::JSValue) -> bool {
+        q::JS_SetScriptSourceText(
+            ctx,
+            code,
+            self.buffer.as_ptr() as *const c_char,
+            self.buffer.len() - 1,
+        ) == 0
+    }
 }
 
 /// What SpiderMonkey keeps on the `ScriptSourceObject` of a script or module while delazifications
@@ -129,6 +150,10 @@ pub(crate) unsafe fn DeleteOwningCompileOptions(opts: *mut root::JS::OwningCompi
 
 /// Compiles a global script to a stencil in the frontend context's own runtime, recording the
 /// source in `fc` when compiling fails.
+///
+/// # Safety
+/// As in SpiderMonkey: `fc`, `options`, `srcBuf` and `out_stencil` are valid, and `fc` is used
+/// by one thread at a time.
 pub(crate) unsafe fn CompileGlobalScriptToStencil_C(
     fc: *mut root::JS::FrontendContext,
     options: *const root::JS::ReadOnlyCompileOptions,
@@ -141,8 +166,6 @@ pub(crate) unsafe fn CompileGlobalScriptToStencil_C(
         (*srcBuf).units_ as *const u8,
         (*srcBuf).length_ as usize,
         StencilKind::GlobalScript,
-        (*srcBuf).units_ as *const u8,
-        (*srcBuf).length_ as usize,
     );
     *out_stencil = root::already_AddRefed {
         _phantom_0: std::marker::PhantomData,
@@ -150,16 +173,16 @@ pub(crate) unsafe fn CompileGlobalScriptToStencil_C(
     };
 }
 
-/// Compiles UTF-8 source in the frontend context's runtime. `text_*` is the source a debugger is
-/// told about (the same bytes for UTF-8, the re-encoded source for UTF-16).
+/// Compiles UTF-8 source (UTF-16 source re-encoded) in the frontend context's runtime.
+///
+/// # Safety
+/// `fc` and `options` are valid, and `units` points to `len` bytes.
 unsafe fn compile_utf8_to_stencil(
     fc: *mut root::JS::FrontendContext,
     options: *const root::JS::ReadOnlyCompileOptions,
     units: *const u8,
     len: usize,
     kind: StencilKind,
-    #[cfg_attr(not(qjs_debugger), allow(unused_variables))] text: *const u8,
-    #[cfg_attr(not(qjs_debugger), allow(unused_variables))] text_len: usize,
 ) -> *mut root::JS::Stencil {
     let fc = &mut *(fc as *mut FrontendContext);
     let options = self::options(options);
@@ -171,11 +194,10 @@ unsafe fn compile_utf8_to_stencil(
             bytecode,
             kind,
             muted_errors: options.base._base.mutedErrors_,
-            #[cfg(qjs_debugger)]
             source: Some(ScriptSource {
                 url: options.filename.clone(),
                 lineno: options.base.lineno,
-                text: slice_or_empty(text, text_len).into(),
+                buffer: source.into_boxed_slice(),
                 // Introduction types are static strings.
                 introduction_type: (!options.base._base.introductionType.is_null())
                     .then(|| CStr::from_ptr(options.base._base.introductionType)),
@@ -189,15 +211,6 @@ unsafe fn compile_utf8_to_stencil(
             });
             ptr::null_mut()
         }
-    }
-}
-
-#[cfg(qjs_debugger)]
-unsafe fn slice_or_empty<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
-    if len == 0 {
-        &[]
-    } else {
-        std::slice::from_raw_parts(ptr, len)
     }
 }
 
@@ -247,6 +260,8 @@ pub(crate) unsafe fn CompileModuleScriptToStencil1(
     compile_utf16_with_context(cx, options, srcBuf, StencilKind::Module)
 }
 
+/// # Safety
+/// As `CompileGlobalScriptToStencil_C`.
 pub(crate) unsafe fn CompileModuleScriptToStencil2(
     fc: *mut root::JS::FrontendContext,
     options: *const root::JS::ReadOnlyCompileOptions,
@@ -258,8 +273,6 @@ pub(crate) unsafe fn CompileModuleScriptToStencil2(
         (*srcBuf).units_ as *const u8,
         (*srcBuf).length_ as usize,
         StencilKind::Module,
-        (*srcBuf).units_ as *const u8,
-        (*srcBuf).length_ as usize,
     );
     root::already_AddRefed {
         _phantom_0: std::marker::PhantomData,
@@ -267,21 +280,16 @@ pub(crate) unsafe fn CompileModuleScriptToStencil2(
     }
 }
 
+/// # Safety
+/// As `CompileGlobalScriptToStencil_C`.
 pub(crate) unsafe fn CompileModuleScriptToStencil3(
     fc: *mut root::JS::FrontendContext,
     options: *const root::JS::ReadOnlyCompileOptions,
     srcBuf: *mut root::JS::SourceText<u16>,
 ) -> root::already_AddRefed<root::JS::Stencil> {
     let text = super::eval::utf16_source(srcBuf);
-    let stencil = compile_utf8_to_stencil(
-        fc,
-        options,
-        text.as_ptr(),
-        text.len(),
-        StencilKind::Module,
-        text.as_ptr(),
-        text.len(),
-    );
+    let stencil =
+        compile_utf8_to_stencil(fc, options, text.as_ptr(), text.len(), StencilKind::Module);
     root::already_AddRefed {
         _phantom_0: std::marker::PhantomData,
         mRawPtr: stencil,
@@ -300,7 +308,7 @@ unsafe fn compile_with_context(
     kind: StencilKind,
 ) -> root::already_AddRefed<root::JS::Stencil> {
     let fc = NewFrontendContext();
-    let stencil = compile_utf8_to_stencil(fc, options, units, len, kind, units, len);
+    let stencil = compile_utf8_to_stencil(fc, options, units, len, kind);
     if stencil.is_null() {
         ConvertFrontendErrorsToRuntimeErrors(cx, fc, options);
     }
@@ -321,15 +329,7 @@ unsafe fn compile_utf16_with_context(
 ) -> root::already_AddRefed<root::JS::Stencil> {
     let text = super::eval::utf16_source(srcBuf);
     let fc = NewFrontendContext();
-    let stencil = compile_utf8_to_stencil(
-        fc,
-        options,
-        text.as_ptr(),
-        text.len(),
-        kind,
-        text.as_ptr(),
-        text.len(),
-    );
+    let stencil = compile_utf8_to_stencil(fc, options, text.as_ptr(), text.len(), kind);
     if stencil.is_null() {
         ConvertFrontendErrorsToRuntimeErrors(cx, fc, options);
     }
@@ -342,6 +342,9 @@ unsafe fn compile_utf16_with_context(
 
 /// Compiles `source` in a runtime of its own, on the calling thread, to the bytecode of a global
 /// script or module, or to the type and message of the error compiling threw.
+///
+/// # Safety
+/// `source` ends with a NUL (`source_buffer`).
 unsafe fn compile(
     stack_quota: usize,
     options: &CompileOptions,
@@ -376,8 +379,14 @@ unsafe fn compile(
         let result = if q::JS_IsException(fun) != 0 {
             Err(take_exception(ctx))
         } else {
+            // The functions keep their source ranges; the stencil keeps the text (patch Q81).
             let mut len = 0;
-            let buf = q::JS_WriteObject(ctx, &mut len, fun, q::JS_WRITE_OBJ_BYTECODE as i32);
+            let buf = q::JS_WriteObject(
+                ctx,
+                &mut len,
+                fun,
+                (q::JS_WRITE_OBJ_BYTECODE | q::JS_WRITE_OBJ_NO_SOURCE_TEXT) as i32,
+            );
             q::JS_FreeValue(ctx, fun);
             if buf.is_null() {
                 Err(take_exception(ctx))
@@ -449,20 +458,23 @@ unsafe fn to_string(ctx: *mut q::JSContext, value: q::JSValue) -> Option<String>
 /// - `MAGIC`, the format version (u16), the kind (u8: 0 for a global script, 1 for a module) and
 ///   the flags (u8, `FLAG_*`);
 /// - the transcoding build id (u32 length, then its bytes);
-/// - the bytecode that `JS_WriteObject` wrote (u32 length, then its bytes);
-/// - with `FLAG_SOURCE`, what debuggers are told about the script: its line number (u32), its URL
-///   (u32 length, then its bytes) and its source text (u32 length, then its bytes).
+/// - the bytecode that `JS_WriteObject` wrote, whose functions have source ranges but not the
+///   script's text (u32 length, then its bytes);
+/// - with `FLAG_SOURCE`, the script: its line number (u32), its URL (u32 length, then its bytes)
+///   and its text (u32 length, then its bytes); with `FLAG_TEXT_OMITTED` only the length, which
+///   the text that the decoder is given must have (`mozjs::quickjs::decode_stencil_with_source`).
 ///
 /// QuickJS's bytecode reader checks its bytecode version, but neither opcodes, operands nor jump
 /// targets, so the build id is what ties the bytecode to this build. Unlike SpiderMonkey's, the
 /// encoding has no hash of its content: bytes that were changed after encoding are not detected
 /// and can crash the process when instantiated.
 const MAGIC: [u8; 4] = *b"QJSs";
-const FORMAT_VERSION: u16 = 1;
+const FORMAT_VERSION: u16 = 2;
 /// Errors are muted, as for a cross-origin script: SpiderMonkey keeps the flag with the source in
 /// the encoded stencil, not in the decode options.
 const FLAG_MUTED_ERRORS: u8 = 1 << 0;
 const FLAG_SOURCE: u8 = 1 << 1;
+const FLAG_TEXT_OMITTED: u8 = 1 << 2;
 
 static BUILD_ID_OP: Mutex<root::JS::BuildIdOp> = Mutex::new(None);
 
@@ -508,27 +520,36 @@ unsafe fn transcoding_build_id() -> Option<Vec<u8>> {
     Some(id)
 }
 
+/// Appends a length, or fails if it is too long for the format.
+fn push_len(out: &mut Vec<u8>, len: usize) -> Result<(), root::JS::TranscodeResult> {
+    let len = u32::try_from(len).map_err(|_| root::JS::TranscodeResult::Failure)?;
+    out.extend_from_slice(&len.to_le_bytes());
+    Ok(())
+}
+
 /// Appends `bytes` with their length, or fails if they are too long for the format.
 fn push_bytes(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), root::JS::TranscodeResult> {
-    let len = u32::try_from(bytes.len()).map_err(|_| root::JS::TranscodeResult::Failure)?;
-    out.extend_from_slice(&len.to_le_bytes());
+    push_len(out, bytes.len())?;
     out.extend_from_slice(bytes);
     Ok(())
 }
 
-/// Encodes `stencil`; `Throw` without a build id.
-unsafe fn encode(stencil: &Stencil) -> Result<Box<[u8]>, root::JS::TranscodeResult> {
+/// Encodes `stencil`, with the script's text unless `omit_text`; `Throw` without a build id.
+unsafe fn encode(
+    stencil: &Stencil,
+    omit_text: bool,
+) -> Result<Box<[u8]>, root::JS::TranscodeResult> {
     let build_id = transcoding_build_id().ok_or(root::JS::TranscodeResult::Throw)?;
-    #[cfg(qjs_debugger)]
     let source = stencil.source.as_ref();
-    #[cfg(not(qjs_debugger))]
-    let source: Option<&()> = None;
     let mut flags = 0;
     if stencil.muted_errors {
         flags |= FLAG_MUTED_ERRORS;
     }
     if source.is_some() {
         flags |= FLAG_SOURCE;
+        if omit_text {
+            flags |= FLAG_TEXT_OMITTED;
+        }
     }
     let mut out = Vec::with_capacity(32 + build_id.len() + stencil.bytecode.len());
     out.extend_from_slice(&MAGIC);
@@ -540,11 +561,14 @@ unsafe fn encode(stencil: &Stencil) -> Result<Box<[u8]>, root::JS::TranscodeResu
     out.push(flags);
     push_bytes(&mut out, &build_id)?;
     push_bytes(&mut out, &stencil.bytecode)?;
-    #[cfg(qjs_debugger)]
     if let Some(source) = source {
         out.extend_from_slice(&source.lineno.to_le_bytes());
         push_bytes(&mut out, source.url.to_bytes())?;
-        push_bytes(&mut out, &source.text)?;
+        if omit_text {
+            push_len(&mut out, source.text().len())?;
+        } else {
+            push_bytes(&mut out, source.text())?;
+        }
     }
     Ok(out.into_boxed_slice())
 }
@@ -581,11 +605,12 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Decodes what `encode` wrote, copying it. `introduction_type` is the decode options'.
-#[cfg_attr(not(qjs_debugger), allow(unused_variables))]
+/// Decodes what `encode` wrote, copying it. `introduction_type` is the decode options'. `text` is
+/// the script's text for an encoding without it.
 unsafe fn decode(
     bytes: &[u8],
     introduction_type: *const c_char,
+    text: Option<&[u8]>,
 ) -> Result<Stencil, root::JS::TranscodeResult> {
     use root::JS::TranscodeResult::{Failure_BadBuildId, Failure_BadDecode, Throw};
     let mut reader = Reader(bytes);
@@ -598,7 +623,7 @@ unsafe fn decode(
         _ => return Err(Failure_BadDecode),
     };
     let flags = reader.u8().ok_or(Failure_BadDecode)?;
-    if flags & !(FLAG_MUTED_ERRORS | FLAG_SOURCE) != 0 {
+    if flags & !(FLAG_MUTED_ERRORS | FLAG_SOURCE | FLAG_TEXT_OMITTED) != 0 {
         return Err(Failure_BadDecode);
     }
     let build_id = reader.bytes().ok_or(Failure_BadDecode)?;
@@ -609,8 +634,21 @@ unsafe fn decode(
     let source = if flags & FLAG_SOURCE != 0 {
         let lineno = reader.u32().ok_or(Failure_BadDecode)?;
         let url = reader.bytes().ok_or(Failure_BadDecode)?;
-        let text = reader.bytes().ok_or(Failure_BadDecode)?;
-        Some((lineno, url, text))
+        let text = if flags & FLAG_TEXT_OMITTED != 0 {
+            let len = reader.u32().ok_or(Failure_BadDecode)?;
+            text.filter(|text| text.len() == len as usize)
+                .ok_or(Failure_BadDecode)?
+        } else {
+            reader.bytes().ok_or(Failure_BadDecode)?
+        };
+        Some(ScriptSource {
+            url: CString::new(url).map_err(|_| Failure_BadDecode)?,
+            lineno,
+            buffer: source_buffer(lineno, text.as_ptr(), text.len()).into_boxed_slice(),
+            // Introduction types are static strings.
+            introduction_type: (!introduction_type.is_null())
+                .then(|| CStr::from_ptr(introduction_type)),
+        })
     } else {
         None
     };
@@ -622,18 +660,7 @@ unsafe fn decode(
         bytecode: bytecode.into(),
         kind,
         muted_errors: flags & FLAG_MUTED_ERRORS != 0,
-        #[cfg(qjs_debugger)]
-        source: match source {
-            Some((lineno, url, text)) => Some(ScriptSource {
-                url: CString::new(url).map_err(|_| Failure_BadDecode)?,
-                lineno,
-                text: text.into(),
-                // Introduction types are static strings.
-                introduction_type: (!introduction_type.is_null())
-                    .then(|| CStr::from_ptr(introduction_type)),
-            }),
-            None => None,
-        },
+        source,
     })
 }
 
@@ -655,11 +682,13 @@ unsafe fn take_encoding(
     }
 }
 
-/// Decodes `len` bytes at `data` into `*out_stencil`, which is null on failure.
-unsafe fn decode_into(
+/// Decodes `len` bytes at `data` into `*out_stencil`, which is null on failure. `text` is the
+/// script's text for an encoding without it.
+pub(crate) unsafe fn decode_into(
     data: *const u8,
     len: usize,
     introduction_type: *const c_char,
+    text: Option<&[u8]>,
     out_stencil: *mut *mut root::JS::Stencil,
 ) -> root::JS::TranscodeResult {
     if out_stencil.is_null() {
@@ -674,7 +703,7 @@ unsafe fn decode_into(
     } else {
         std::slice::from_raw_parts(data, len)
     };
-    match decode(bytes, introduction_type) {
+    match decode(bytes, introduction_type, text) {
         Ok(stencil) => {
             *out_stencil = Box::into_raw(Box::new(stencil)) as *mut root::JS::Stencil;
             root::JS::TranscodeResult::Ok
@@ -696,13 +725,35 @@ unsafe fn throw_for(cx: *mut root::JSContext, result: root::JS::TranscodeResult)
 
 /// Encodes a stencil with its source, muted errors and the build id. On success, the caller frees
 /// `*out_data` with `FreeTranscodeBuffer`.
+///
+/// # Safety
+/// As `encode_stencil`.
 pub(crate) unsafe fn EncodeStencil_C(
     cx: *mut root::JSContext,
     stencil: *mut root::JS::Stencil,
     out_data: *mut *mut u8,
     out_len: *mut usize,
 ) -> root::JS::TranscodeResult {
-    let result = take_encoding(encode(&*(stencil as *const Stencil)), out_data, out_len);
+    encode_stencil(cx, stencil, false, out_data, out_len)
+}
+
+/// `EncodeStencil_C`, without the script's text if `omit_text`.
+///
+/// # Safety
+/// `cx` is the calling thread's context or null, `stencil` a reference the caller holds, and
+/// `out_data` and `out_len` are valid for writes.
+pub(crate) unsafe fn encode_stencil(
+    cx: *mut root::JSContext,
+    stencil: *mut root::JS::Stencil,
+    omit_text: bool,
+    out_data: *mut *mut u8,
+    out_len: *mut usize,
+) -> root::JS::TranscodeResult {
+    let result = take_encoding(
+        encode(&*(stencil as *const Stencil), omit_text),
+        out_data,
+        out_len,
+    );
     throw_for(cx, result);
     result
 }
@@ -714,7 +765,11 @@ pub(crate) unsafe fn EncodeStencilOffThread_C(
     out_len: *mut usize,
 ) -> root::JS::TranscodeResult {
     let _ = fc;
-    take_encoding(encode(&*(stencil as *const Stencil)), out_data, out_len)
+    take_encoding(
+        encode(&*(stencil as *const Stencil), false),
+        out_data,
+        out_len,
+    )
 }
 
 /// `len` must be the length `EncodeStencil_C` gave with `data`.
@@ -726,6 +781,10 @@ pub(crate) unsafe fn FreeTranscodeBuffer(data: *mut u8, len: usize) {
 
 /// Decodes what `EncodeStencil_C` encoded. The stencil copies the bytes; its URL and muted errors
 /// come from them, as in SpiderMonkey, and only the introduction type from `options`.
+///
+/// # Safety
+/// `cx` is the calling thread's context or null, `options` null or valid, `data` points to `len`
+/// bytes, and `out_stencil` is valid for a write.
 pub(crate) unsafe fn DecodeStencil_C(
     cx: *mut root::JSContext,
     options: *const root::JS::ReadOnlyCompileOptions,
@@ -733,11 +792,19 @@ pub(crate) unsafe fn DecodeStencil_C(
     len: usize,
     out_stencil: *mut *mut root::JS::Stencil,
 ) -> root::JS::TranscodeResult {
-    let result = decode_into(data, len, compile_introduction_type(options), out_stencil);
+    let result = decode_into(
+        data,
+        len,
+        compile_introduction_type(options),
+        None,
+        out_stencil,
+    );
     throw_for(cx, result);
     result
 }
 
+/// # Safety
+/// As `DecodeStencil_C`.
 pub(crate) unsafe fn DecodeStencilOffThread_C(
     fc: *mut root::JS::FrontendContext,
     options: *const root::JS::ReadOnlyCompileOptions,
@@ -746,7 +813,33 @@ pub(crate) unsafe fn DecodeStencilOffThread_C(
     out_stencil: *mut *mut root::JS::Stencil,
 ) -> root::JS::TranscodeResult {
     let _ = fc;
-    decode_into(data, len, compile_introduction_type(options), out_stencil)
+    decode_into(
+        data,
+        len,
+        compile_introduction_type(options),
+        None,
+        out_stencil,
+    )
+}
+
+/// `DecodeStencil_C` for an encoding without the script's text, which `text` is.
+pub(crate) unsafe fn decode_stencil_with_text(
+    cx: *mut root::JSContext,
+    options: *const root::JS::ReadOnlyCompileOptions,
+    data: *const u8,
+    len: usize,
+    text: &[u8],
+    out_stencil: *mut *mut root::JS::Stencil,
+) -> root::JS::TranscodeResult {
+    let result = decode_into(
+        data,
+        len,
+        compile_introduction_type(options),
+        Some(text),
+        out_stencil,
+    );
+    throw_for(cx, result);
+    result
 }
 
 unsafe fn compile_introduction_type(
@@ -812,6 +905,7 @@ unsafe fn decode_range(
         range.mStart.mPtr as *const u8,
         len,
         introduction_type,
+        None,
         stencilOut,
     )
 }
@@ -968,6 +1062,30 @@ pub(crate) unsafe fn PrepareForInstantiate(
     true
 }
 
+/// Reads the stencil's script (`module` false) or module from its bytecode, with the text the
+/// functions' source ranges refer to.
+unsafe fn read_code(cx: &Cx, stencil: &Stencil, flags: i32, module: bool) -> q::JSValue {
+    let bytecode = &stencil.bytecode;
+    let code = if module {
+        q::JS_ReadModule(cx.qctx(), bytecode.as_ptr(), bytecode.len(), flags)
+    } else {
+        q::JS_ReadScript(cx.qctx(), bytecode.as_ptr(), bytecode.len(), flags)
+    };
+    if q::JS_IsException(code) != 0 {
+        return code;
+    }
+    if let Some(source) = &stencil.source {
+        if !source.attach(cx.qctx(), code) {
+            q::JS_FreeValue(cx.qctx(), code);
+            return q::JS_EXCEPTION;
+        }
+    }
+    code
+}
+
+/// # Safety
+/// As in SpiderMonkey: `cx` is the calling thread's context, in a realm, and `stencil` a
+/// reference the caller holds.
 pub(crate) unsafe fn InstantiateGlobalStencil(
     cx: *mut root::JSContext,
     options: *const root::JS::InstantiateOptions,
@@ -990,8 +1108,7 @@ pub(crate) unsafe fn InstantiateGlobalStencil(
     if cx.debugger.is_active() {
         return instantiate_for_debuggers(cx, stencil, flags);
     }
-    let bytecode = &stencil.bytecode;
-    let script = q::JS_ReadScript(cx.qctx(), bytecode.as_ptr(), bytecode.len(), flags);
+    let script = read_code(cx, stencil, flags, false);
     if q::JS_IsException(script) != 0 {
         return ptr::null_mut();
     }
@@ -1002,6 +1119,9 @@ pub(crate) unsafe fn InstantiateGlobalStencil(
 /// the stencil's bytecode with its own [[ScriptOrModule]] record (patch Q58), linked later through
 /// `JS_LinkModule` (patch Q7). With a debugger, the module is compiled again from its source, as a
 /// script is, so that it has SpiderMonkey's statement positions and sourceURL.
+///
+/// # Safety
+/// As `InstantiateGlobalStencil`.
 pub(crate) unsafe fn InstantiateModuleStencil(
     cx: *mut root::JSContext,
     options: *const root::JS::InstantiateOptions,
@@ -1028,8 +1148,7 @@ pub(crate) unsafe fn InstantiateModuleStencil(
         }
         return module;
     }
-    let bytecode = &stencil.bytecode;
-    let module = q::JS_ReadModule(cx.qctx(), bytecode.as_ptr(), bytecode.len(), flags);
+    let module = read_code(cx, stencil, flags, true);
     if q::JS_IsException(module) != 0 {
         return ptr::null_mut();
     }
@@ -1039,11 +1158,13 @@ pub(crate) unsafe fn InstantiateModuleStencil(
 /// Instantiates the script of a stencil while a debugger is active, which is told about it. The
 /// parser records statement positions and sourceURL directives for debuggers only while they are
 /// active, so the script is compiled again from its source.
+///
+/// # Safety
+/// `cx` is the calling thread's runtime, in a realm, and `stencil` a reference the caller holds.
 #[cfg(qjs_debugger)]
 unsafe fn instantiate_for_debuggers(cx: &Cx, stencil: &Stencil, flags: i32) -> *mut root::JSScript {
     let Some(source) = &stencil.source else {
-        let bytecode = &stencil.bytecode;
-        let script = q::JS_ReadScript(cx.qctx(), bytecode.as_ptr(), bytecode.len(), flags);
+        let script = read_code(cx, stencil, flags, false);
         if q::JS_IsException(script) != 0 {
             return ptr::null_mut();
         }
@@ -1054,7 +1175,7 @@ unsafe fn instantiate_for_debuggers(cx: &Cx, stencil: &Stencil, flags: i32) -> *
         }
         return cx.adopt(script).to_qjs().ptr() as *mut root::JSScript;
     };
-    let buf = source_buffer(source.lineno, source.text.as_ptr(), source.text.len());
+    let buf = &source.buffer;
     let mut script = q::JS_Eval(
         cx.qctx(),
         buf.as_ptr() as *const c_char,
@@ -1066,8 +1187,7 @@ unsafe fn instantiate_for_debuggers(cx: &Cx, stencil: &Stencil, flags: i32) -> *
         // Compiling here can fail where the compiling thread succeeded, with less stack left: the
         // bytecode then, with QuickJS's positions.
         q::JS_FreeValue(cx.qctx(), q::JS_GetException(cx.qctx()));
-        let bytecode = &stencil.bytecode;
-        script = q::JS_ReadScript(cx.qctx(), bytecode.as_ptr(), bytecode.len(), flags);
+        script = read_code(cx, stencil, flags, false);
         if q::JS_IsException(script) != 0 {
             return ptr::null_mut();
         }
@@ -1078,7 +1198,7 @@ unsafe fn instantiate_for_debuggers(cx: &Cx, stencil: &Stencil, flags: i32) -> *
         cx,
         script,
         &source.url,
-        &source.text,
+        source.text(),
         source.introduction_type.map_or(ptr::null(), CStr::as_ptr),
         source.lineno,
     ) < 0
@@ -1091,6 +1211,9 @@ unsafe fn instantiate_for_debuggers(cx: &Cx, stencil: &Stencil, flags: i32) -> *
 /// Instantiates a module stencil while a debugger is active. As for a global script, the parser
 /// gathered positions and the sourceURL only when it compiled while a debugger was active, so the
 /// module is compiled again from the kept source.
+///
+/// # Safety
+/// `cx` is the calling thread's runtime, in a realm, and `stencil` a reference the caller holds.
 #[cfg(qjs_debugger)]
 unsafe fn instantiate_module_for_debuggers(
     cx: &Cx,
@@ -1098,8 +1221,7 @@ unsafe fn instantiate_module_for_debuggers(
     flags: i32,
 ) -> *mut root::JSObject {
     let Some(source) = &stencil.source else {
-        let bytecode = &stencil.bytecode;
-        let module = q::JS_ReadModule(cx.qctx(), bytecode.as_ptr(), bytecode.len(), flags);
+        let module = read_code(cx, stencil, flags, true);
         if module.tag() == q::JS_TAG_EXCEPTION {
             return ptr::null_mut();
         }
@@ -1114,7 +1236,7 @@ unsafe fn instantiate_module_for_debuggers(
         }
         return super::module::new_module_object(cx, module, super::module::ModuleKind::JavaScript);
     };
-    let buf = source_buffer(source.lineno, source.text.as_ptr(), source.text.len());
+    let buf = &source.buffer;
     let mut module = q::JS_Eval(
         cx.qctx(),
         buf.as_ptr() as *const c_char,
@@ -1128,8 +1250,7 @@ unsafe fn instantiate_module_for_debuggers(
         // Compiling here can fail where the compiling thread succeeded, with less stack left: the
         // bytecode then, with QuickJS's positions.
         q::JS_FreeValue(cx.qctx(), q::JS_GetException(cx.qctx()));
-        let bytecode = &stencil.bytecode;
-        module = q::JS_ReadModule(cx.qctx(), bytecode.as_ptr(), bytecode.len(), flags);
+        module = read_code(cx, stencil, flags, true);
         if module.tag() == q::JS_TAG_EXCEPTION {
             return ptr::null_mut();
         }
@@ -1140,7 +1261,7 @@ unsafe fn instantiate_module_for_debuggers(
             cx,
             code,
             &source.url,
-            &source.text,
+            source.text(),
             source.introduction_type.map_or(ptr::null(), CStr::as_ptr),
             source.lineno,
         ) < 0
