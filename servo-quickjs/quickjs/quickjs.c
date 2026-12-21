@@ -15851,11 +15851,37 @@ static __exception int js_post_inc_slow(JSContext *ctx,
     return js_unary_arith_slow(ctx, sp + 1, op - OP_post_dec + OP_dec);
 }
 
+/* Servo (patch Q80): ToInt32 of an int, or of a float64 in the range of the
+   int32 and uint32 values (uint32 values above INT32_MAX are float64), without
+   the generic conversion; FALSE for anything else */
+static inline BOOL js_number_to_int32_fast(JSValueConst v, int32_t *pres)
+{
+    uint32_t tag = JS_VALUE_GET_TAG(v);
+    double d;
+
+    if (tag == JS_TAG_INT) {
+        *pres = JS_VALUE_GET_INT(v);
+        return TRUE;
+    }
+    if (!JS_TAG_IS_FLOAT64(tag))
+        return FALSE;
+    d = JS_VALUE_GET_FLOAT64(v);
+    if (!(d > -2147483649.0 && d < 4294967296.0))
+        return FALSE;
+    *pres = (int32_t)(uint32_t)(int64_t)d;
+    return TRUE;
+}
+
 static no_inline int js_not_slow(JSContext *ctx, JSValue *sp)
 {
     JSValue op1;
+    int32_t v;
 
     op1 = sp[-1];
+    if (js_number_to_int32_fast(op1, &v)) { /* Servo (patch Q80) */
+        sp[-1] = JS_NewInt32(ctx, ~v);
+        return 0;
+    }
     op1 = JS_ToNumericFree(ctx, op1);
     if (JS_IsException(op1))
         goto exception;
@@ -16198,6 +16224,10 @@ static no_inline __exception int js_binary_logic_slow(JSContext *ctx,
 
     op1 = sp[-2];
     op2 = sp[-1];
+    /* Servo (patch Q80) */
+    if (js_number_to_int32_fast(op1, (int32_t *)&v1) &&
+        js_number_to_int32_fast(op2, (int32_t *)&v2))
+        goto int32_op;
     tag1 = JS_VALUE_GET_NORM_TAG(op1);
     tag2 = JS_VALUE_GET_NORM_TAG(op2);
 
@@ -16321,6 +16351,7 @@ static no_inline __exception int js_binary_logic_slow(JSContext *ctx,
         }
         if (unlikely(JS_ToInt32Free(ctx, (int32_t *)&v2, op2)))
             goto exception;
+    int32_op:
         switch(op) {
         case OP_shl:
             r = v1 << (v2 & 0x1f);
@@ -16716,6 +16747,10 @@ static no_inline int js_shr_slow(JSContext *ctx, JSValue *sp)
 
     op1 = sp[-2];
     op2 = sp[-1];
+    /* Servo (patch Q80) */
+    if (js_number_to_int32_fast(op1, (int32_t *)&v1) &&
+        js_number_to_int32_fast(op2, (int32_t *)&v2))
+        goto uint32_op;
     op1 = JS_ToNumericFree(ctx, op1);
     if (JS_IsException(op1)) {
         JS_FreeValue(ctx, op2);
@@ -16738,6 +16773,7 @@ static no_inline int js_shr_slow(JSContext *ctx, JSValue *sp)
     /* cannot give an exception */
     JS_ToUint32Free(ctx, &v1, op1);
     JS_ToUint32Free(ctx, &v2, op2);
+ uint32_op:
     r = v1 >> (v2 & 0x1f);
     sp[-2] = JS_NewUint32(ctx, r);
     return 0;
