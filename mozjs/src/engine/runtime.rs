@@ -61,6 +61,8 @@ pub(crate) unsafe fn JS_NewContext(
     cx as *mut root::JSContext
 }
 
+/// # Safety
+/// As in SpiderMonkey: `raw` is the calling thread's context, which nothing uses afterwards.
 pub(crate) unsafe fn JS_DestroyContext(raw: *mut root::JSContext) {
     // Finalizers reach the `Cx` through `current()` until the end, so it is only borrowed shared
     // until then, and freed last.
@@ -70,6 +72,7 @@ pub(crate) unsafe fn JS_DestroyContext(raw: *mut root::JSContext) {
     }
     super::free_microtasks(cx);
     super::free_debuggers(cx);
+    super::stencil::detach_live_stencils(cx.rt);
     append_memory_stats_at(cx, "before_drain");
     cx.drain_pool((0, 0));
     append_memory_stats_at(cx, "after_drain");

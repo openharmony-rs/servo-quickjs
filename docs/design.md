@@ -170,6 +170,25 @@ The cost is memory: values stay alive until the end of the task. A build with `Q
   `import.meta` and module privates survive the round trip; instantiating a stencil with the entry
   point of the other kind throws a TypeError. A compilation with a `JSContext` that fails throws
   in it at once the error that `ConvertFrontendErrorsToRuntimeErrors` would.
+- A classic script compiled with a `JSContext` in a realm while no debugger is active, as Servo's
+  bytecode cache compiles, is compiled in that realm (live code): the stencil keeps the code, which
+  its first instantiation in that realm takes as it is, with no bytecode written or read. The
+  bytecode is written from the code, after it ran or not, on the runtime's thread when the stencil
+  is encoded or instantiated again, and has the bytes a frontend context's compilation gives.
+  Unlike SpiderMonkey's, such a stencil is not independent of its realm: while it keeps the code,
+  it keeps the realm alive, also when it is only instantiated in other realms. When a script
+  starts to collect delazifications into the stencil, the record keeps the stencil, and the stencil
+  gives the code up, as the code keeps its realm alive: if the script is that code, Finish and
+  Abort, after which an embedder encodes, write the bytecode from the script, so that
+  `EncodeStencilOffThread_C` then only copies it; code of the runtime that no instantiation took,
+  as when a debugger became active after the compilation, it writes the bytecode from first. Until
+  the collection of its own script ends, the stencil has neither, so an encoding or another
+  instantiation in that time compiles the source again. Destroying the runtime frees the code of
+  the stencils that still have it; a stencil released on another thread leaves its code to the
+  runtime's thread, which frees it when it next compiles with a context or is destroyed. A stencil
+  that needs its bytecode and has neither it nor, on its runtime's thread, its code compiles its
+  source again in a runtime of its own. Modules, and scripts compiled outside a realm or while a
+  debugger is active, are compiled in a runtime of their own.
 - servo-ohos's mozjs glue for bytecode caches (`EncodeStencil_C`, `DecodeStencil_C`, their
   frontend context forms and `FreeTranscodeBuffer`) and the JSAPI `DecodeStencil` and
   `DecodeStencil1` use one format (`engine/stencil.rs`): a header with the kind, muted errors and
