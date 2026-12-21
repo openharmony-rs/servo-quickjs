@@ -428,9 +428,9 @@ fn reserved_slots() {
     });
 }
 
-/// `JS_GetObjectFunction` returns a function's `JSFunction` only for JavaScript functions, not for
-/// callable proxies or other callable objects; `JS_GetFunctionScript` returns a script only for
-/// functions written in JavaScript.
+/// `JS_GetObjectFunction` returns a `JSFunction` for functions written in JavaScript and for native
+/// ones, but not for bound functions, callable proxies or other callable objects;
+/// `JS_GetFunctionScript` returns a script only for functions written in JavaScript.
 #[test]
 fn function_objects_and_scripts() {
     with_global(|cx, global| unsafe {
@@ -441,7 +441,7 @@ fn function_objects_and_scripts() {
             ("(async function a() {})", true, true),
             ("(async function* ag() {})", true, true),
             ("(class C {})", true, true),
-            ("(function() {}).bind(null)", true, false),
+            ("(function() {}).bind(null)", false, false),
             ("parseInt", true, false),
             ("new Proxy(function() {}, {})", false, false),
             ("({})", false, false),

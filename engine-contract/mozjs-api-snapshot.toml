@@ -131,7 +131,7 @@ source = "gluebindings"
 status = "implemented"
 signature = "(root::JS::MutableHandleIdVector, root::JS::HandleId) -> bool"
 file = "engine/object.rs"
-line = 228
+line = 229
 
 [[api]]
 name = "AppendToRootedObjectVector"
@@ -140,7 +140,7 @@ source = "gluebindings"
 status = "implemented"
 signature = "(*mut root::JS::PersistentRootedObjectVector, *mut root::JSObject) -> bool"
 file = "engine/object.rs"
-line = 305
+line = 306
 
 [[api]]
 name = "ArrayBufferClone"
@@ -327,7 +327,7 @@ source = "gluebindings"
 status = "empty"
 signature = "(*mut root::JSTracer, *mut root::JS::Heap<*mut root::JS::BigInt>, *const ::std::os::raw::c_char) -> ()"
 file = "engine/object.rs"
-line = 664
+line = 665
 reason = "silent no-op: the shim has no observable engine semantics for this entry"
 
 [[api]]
@@ -356,7 +356,7 @@ source = "gluebindings"
 status = "implemented"
 signature = "(*const root::JSJitInfo, *mut root::JSContext, root::JS::HandleObject, *mut ::std::os::raw::c_void, ::std::os::raw::c_uint, *mut root::JS::Value) -> bool"
 file = "engine/object.rs"
-line = 1122
+line = 1121
 
 [[api]]
 name = "CallJitMethodOp"
@@ -365,7 +365,7 @@ source = "gluebindings"
 status = "implemented"
 signature = "(*const root::JSJitInfo, *mut root::JSContext, root::JS::HandleObject, *mut ::std::os::raw::c_void, u32, *mut root::JS::Value) -> bool"
 file = "engine/object.rs"
-line = 1166
+line = 1165
 
 [[api]]
 name = "CallJitSetterOp"
@@ -374,7 +374,7 @@ source = "gluebindings"
 status = "implemented"
 signature = "(*const root::JSJitInfo, *mut root::JSContext, root::JS::HandleObject, *mut ::std::os::raw::c_void, ::std::os::raw::c_uint, *mut root::JS::Value) -> bool"
 file = "engine/object.rs"
-line = 1141
+line = 1140
 
 [[api]]
 name = "CallMethodIfWrapped"
@@ -436,7 +436,7 @@ source = "gluebindings"
 status = "empty"
 signature = "(*mut root::JSTracer, *mut root::JS::PropertyDescriptor) -> ()"
 file = "engine/object.rs"
-line = 645
+line = 646
 reason = "silent no-op: the shim has no observable engine semantics for this entry"
 
 [[api]]
@@ -464,7 +464,7 @@ source = "gluebindings"
 status = "empty"
 signature = "(*mut root::JSTracer, *mut root::JS::Heap<*mut root::JS::Symbol>, *const ::std::os::raw::c_char) -> ()"
 file = "engine/object.rs"
-line = 656
+line = 657
 reason = "silent no-op: the shim has no observable engine semantics for this entry"
 
 [[api]]
@@ -542,7 +542,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, *const u16, usize, root::JS::RegExpFlags, root::JS::MutableHandle<root::JS::Value>) -> bool"
 file = "engine/object.rs"
-line = 1696
+line = 1695
 
 [[api]]
 name = "CheckedUnwrapDynamic"
@@ -863,7 +863,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::Handle<root::JS::Value>, *const root::JS::HandleValueArray, root::JS::MutableHandle<*mut root::JSObject>) -> bool"
 file = "engine/object.rs"
-line = 1185
+line = 1184
 
 [[api]]
 name = "ContainsSharedArrayBuffer"
@@ -987,7 +987,7 @@ source = "gluebindings"
 status = "implemented"
 signature = "(*mut root::JSContext) -> *mut root::JS::PersistentRootedIdVector"
 file = "engine/object.rs"
-line = 202
+line = 203
 
 [[api]]
 name = "CreateRootedObjectVector"
@@ -996,7 +996,7 @@ source = "gluebindings"
 status = "implemented"
 signature = "(*mut root::JSContext) -> *mut root::JS::PersistentRootedObjectVector"
 file = "engine/object.rs"
-line = 293
+line = 294
 
 [[api]]
 name = "CreateRustJSPrincipals"
@@ -1057,7 +1057,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleObject, *mut f64) -> bool"
 file = "engine/object.rs"
-line = 1618
+line = 1617
 
 [[api]]
 name = "DateIsValid"
@@ -1134,7 +1134,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, *mut root::JSObject, *const ::std::os::raw::c_char, root::JSNative, ::std::os::raw::c_uint, ::std::os::raw::c_uint) -> *mut root::JSFunction"
 file = "engine/object.rs"
-line = 1077
+line = 1076
 
 [[api]]
 name = "DeflateStringToUTF8Buffer"
@@ -1214,7 +1214,7 @@ source = "gluebindings"
 status = "implemented"
 signature = "(*mut root::JS::PersistentRootedObjectVector) -> ()"
 file = "engine/object.rs"
-line = 301
+line = 302
 
 [[api]]
 name = "DeleteWrapperProxyHandler"
@@ -1267,7 +1267,7 @@ source = "gluebindings"
 status = "implemented"
 signature = "(*mut root::JS::PersistentRootedIdVector) -> ()"
 file = "engine/object.rs"
-line = 209
+line = 210
 
 [[api]]
 name = "DestroyRustJSPrincipals"
@@ -1507,7 +1507,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::Handle<*mut root::JSObject>, *const u16, usize, *mut usize, bool, root::JS::MutableHandle<root::JS::Value>) -> bool"
 file = "engine/object.rs"
-line = 1745
+line = 1744
 
 [[api]]
 name = "ExplainGCAbortReason"
@@ -1637,7 +1637,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::Handle<root::JS::PropertyDescriptor>, root::JS::MutableHandleValue) -> bool"
 file = "engine/object.rs"
-line = 567
+line = 568
 
 [[api]]
 name = "FunctionHasNativeReserved"
@@ -1758,7 +1758,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::Handle<*mut root::JSObject>, *mut root::js::ESClass) -> bool"
 file = "engine/object.rs"
-line = 805
+line = 806
 
 [[api]]
 name = "GetCrossCompartmentWrapper"
@@ -1950,7 +1950,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSObject, usize) -> *const root::JS::Value"
 file = "engine/object.rs"
-line = 1095
+line = 1094
 
 [[api]]
 name = "GetFunctionRealm"
@@ -1959,7 +1959,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleObject) -> *mut root::JS::Realm"
 file = "engine/object.rs"
-line = 1038
+line = 1037
 
 [[api]]
 name = "GetGCContext"
@@ -2001,7 +2001,7 @@ source = "gluebindings"
 status = "implemented"
 signature = "(*mut root::JS::PersistentRootedIdVector) -> *mut ::std::os::raw::c_void"
 file = "engine/object.rs"
-line = 213
+line = 214
 
 [[api]]
 name = "GetInt16ArrayLengthAndData"
@@ -2225,7 +2225,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleObject, root::JS::MutableHandleObject) -> bool"
 file = "engine/object.rs"
-line = 743
+line = 744
 
 [[api]]
 name = "GetObjectRealmOrNull"
@@ -2243,7 +2243,7 @@ source = "gluebindings"
 status = "implemented"
 signature = "(*mut root::JS::PersistentRootedObjectVector) -> *mut ::std::os::raw::c_void"
 file = "engine/object.rs"
-line = 316
+line = 317
 
 [[api]]
 name = "GetObjectZone"
@@ -2359,7 +2359,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleObject, ::std::os::raw::c_uint, root::JS::MutableHandleIdVector) -> bool"
 file = "engine/object.rs"
-line = 241
+line = 242
 
 [[api]]
 name = "GetProxyHandler"
@@ -2429,7 +2429,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext) -> *mut root::JSObject"
 file = "engine/object.rs"
-line = 855
+line = 856
 
 [[api]]
 name = "GetRealmFunctionPrototype"
@@ -2438,7 +2438,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext) -> *mut root::JSObject"
 file = "engine/object.rs"
-line = 851
+line = 852
 
 [[api]]
 name = "GetRealmFunctionPrototypeHandle"
@@ -2464,7 +2464,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext) -> *mut root::JSObject"
 file = "engine/object.rs"
-line = 859
+line = 860
 
 [[api]]
 name = "GetRealmKeyObject"
@@ -2473,7 +2473,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext) -> *mut root::JSObject"
 file = "engine/object.rs"
-line = 1534
+line = 1533
 
 [[api]]
 name = "GetRealmObjectPrototype"
@@ -2482,7 +2482,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext) -> *mut root::JSObject"
 file = "engine/object.rs"
-line = 847
+line = 848
 
 [[api]]
 name = "GetRealmObjectPrototypeHandle"
@@ -2746,7 +2746,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSObject) -> *mut root::JSObject"
 file = "engine/object.rs"
-line = 752
+line = 753
 
 [[api]]
 name = "GetSymbolCode"
@@ -2856,7 +2856,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleObject, root::JS::HandleValue, root::JS::MutableHandleValue) -> bool"
 file = "engine/object.rs"
-line = 1540
+line = 1539
 
 [[api]]
 name = "GetWellKnownSymbol"
@@ -3219,7 +3219,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(root::JS::HandleObject) -> bool"
 file = "engine/object.rs"
-line = 843
+line = 844
 
 [[api]]
 name = "IsArray"
@@ -3271,7 +3271,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::Handle<root::JS::Value>, *mut bool) -> bool"
 file = "engine/object.rs"
-line = 190
+line = 191
 
 [[api]]
 name = "IsArrayObject1"
@@ -3304,7 +3304,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSObject) -> bool"
 file = "engine/object.rs"
-line = 906
+line = 907
 
 [[api]]
 name = "IsCompartmentZoneSweepingOrCompacting"
@@ -3321,7 +3321,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSObject) -> bool"
 file = "engine/object.rs"
-line = 910
+line = 911
 
 [[api]]
 name = "IsCyclicModule"
@@ -3487,7 +3487,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleObject, *mut bool) -> bool"
 file = "engine/object.rs"
-line = 1323
+line = 1322
 
 [[api]]
 name = "IsMappedArrayBufferObject"
@@ -3584,7 +3584,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleObject, *mut bool) -> bool"
 file = "engine/object.rs"
-line = 1426
+line = 1425
 
 [[api]]
 name = "IsSharableCompartment"
@@ -3680,7 +3680,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSObject) -> bool"
 file = "engine/object.rs"
-line = 1529
+line = 1528
 
 [[api]]
 name = "IsWindowProxy"
@@ -4353,7 +4353,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::Handle<*mut root::JSObject>, *const u16, usize, root::JS::Handle<root::JS::Value>, ::std::os::raw::c_uint) -> bool"
 file = "engine/object.rs"
-line = 357
+line = 358
 
 [[api]]
 name = "JS_DefineUCProperty3"
@@ -4573,7 +4573,7 @@ source = "jsapi"
 status = "empty"
 signature = "(*mut root::JSContext, root::JS::HandleObject) -> bool"
 file = "engine/object.rs"
-line = 886
+line = 887
 reason = "silent no-op: the shim has no observable engine semantics for this entry"
 
 [[api]]
@@ -4651,7 +4651,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JS::ForOfIterator, root::JS::HandleValue, root::JS::ForOfIterator_NonIterableBehavior) -> bool"
 file = "engine/object.rs"
-line = 1806
+line = 1805
 
 [[api]]
 name = "JS_ForOfIteratorNext"
@@ -4660,7 +4660,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JS::ForOfIterator, root::JS::MutableHandleValue, *mut bool) -> bool"
 file = "engine/object.rs"
-line = 1850
+line = 1849
 
 [[api]]
 name = "JS_ForOfIteratorValueIsIterable"
@@ -4669,7 +4669,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*const root::JS::ForOfIterator) -> bool"
 file = "engine/object.rs"
-line = 1890
+line = 1889
 
 [[api]]
 name = "JS_ForgetStringLinearness"
@@ -4695,7 +4695,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::Handle<*mut root::JSObject>, root::JS::Handle<root::jsid>, root::JS::Handle<root::JS::Value>, root::JS::MutableHandleValue) -> bool"
 file = "engine/object.rs"
-line = 377
+line = 378
 
 [[api]]
 name = "JS_ForwardSetPropertyTo"
@@ -4704,7 +4704,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::Handle<*mut root::JSObject>, root::JS::Handle<root::jsid>, root::JS::Handle<root::JS::Value>, root::JS::Handle<root::JS::Value>, *mut root::JS::ObjectOpResult) -> bool"
 file = "engine/object.rs"
-line = 395
+line = 396
 
 [[api]]
 name = "JS_FreezeObject"
@@ -4713,7 +4713,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::Handle<*mut root::JSObject>) -> bool"
 file = "engine/object.rs"
-line = 683
+line = 684
 
 [[api]]
 name = "JS_FrontendOnlyShutDown"
@@ -4974,7 +4974,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleFunction) -> *mut root::JSScript"
 file = "engine/object.rs"
-line = 1021
+line = 1020
 
 [[api]]
 name = "JS_GetGCParameter"
@@ -5213,7 +5213,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSObject) -> *mut root::JSFunction"
 file = "engine/object.rs"
-line = 916
+line = 917
 
 [[api]]
 name = "JS_GetOwnPropertyDescriptor"
@@ -5596,7 +5596,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::Handle<*mut root::JSObject>, root::JS::Handle<root::JS::Value>, *mut bool) -> bool"
 file = "engine/object.rs"
-line = 793
+line = 794
 
 [[api]]
 name = "JS_HasOwnProperty"
@@ -5735,7 +5735,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleObject, root::JS::HandleObject) -> bool"
 file = "engine/object.rs"
-line = 518
+line = 519
 
 [[api]]
 name = "JS_InstanceOf"
@@ -5811,7 +5811,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSObject) -> bool"
 file = "engine/object.rs"
-line = 763
+line = 764
 
 [[api]]
 name = "JS_IsIdentifier"
@@ -5907,7 +5907,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::Handle<*mut root::JSObject>, root::JS::Handle<*mut root::JSObject>) -> bool"
 file = "engine/object.rs"
-line = 767
+line = 768
 
 [[api]]
 name = "JS_MarkCrossZoneId"
@@ -5942,7 +5942,7 @@ source = "jsapi"
 status = "empty"
 signature = "(*const root::JSAtomState, root::jsid, *mut root::JSObject) -> bool"
 file = "engine/object.rs"
-line = 877
+line = 878
 reason = "silent no-op: the shim has no observable engine semantics for this entry"
 
 [[api]]
@@ -6052,7 +6052,7 @@ source = "jsapi"
 status = "empty"
 signature = "(*mut root::JSContext, root::JS::HandleObject, root::JS::MutableHandleIdVector, bool) -> bool"
 file = "engine/object.rs"
-line = 894
+line = 895
 reason = "silent no-op: the shim has no observable engine semantics for this entry"
 
 [[api]]
@@ -6323,7 +6323,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, *const root::JSClass, root::JS::Handle<*mut root::JSObject>) -> *mut root::JSObject"
 file = "engine/object.rs"
-line = 674
+line = 675
 
 [[api]]
 name = "JS_NewOwningCompileOptions"
@@ -6831,7 +6831,7 @@ source = "jsapi"
 status = "empty"
 signature = "(*mut root::JSContext, root::JS::HandleObject, root::JS::HandleId, *mut bool) -> bool"
 file = "engine/object.rs"
-line = 866
+line = 867
 reason = "silent no-op: the shim has no observable engine semantics for this entry"
 
 [[api]]
@@ -7010,7 +7010,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleObject, *mut bool) -> bool"
 file = "engine/object.rs"
-line = 732
+line = 733
 
 [[api]]
 name = "JS_SetNativeStackQuota"
@@ -7739,7 +7739,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleObject) -> bool"
 file = "engine/object.rs"
-line = 1379
+line = 1378
 
 [[api]]
 name = "MapDelete"
@@ -7748,7 +7748,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleObject, root::JS::HandleValue, *mut bool) -> bool"
 file = "engine/object.rs"
-line = 1370
+line = 1369
 
 [[api]]
 name = "MapEntries"
@@ -7757,7 +7757,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleObject, root::JS::MutableHandleValue) -> bool"
 file = "engine/object.rs"
-line = 1399
+line = 1398
 
 [[api]]
 name = "MapForEach"
@@ -7766,7 +7766,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleObject, root::JS::HandleValue, root::JS::HandleValue) -> bool"
 file = "engine/object.rs"
-line = 1407
+line = 1406
 
 [[api]]
 name = "MapGet"
@@ -7775,7 +7775,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleObject, root::JS::HandleValue, root::JS::MutableHandleValue) -> bool"
 file = "engine/object.rs"
-line = 1337
+line = 1336
 
 [[api]]
 name = "MapGetOrInsert"
@@ -7792,7 +7792,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleObject, root::JS::HandleValue, *mut bool) -> bool"
 file = "engine/object.rs"
-line = 1346
+line = 1345
 
 [[api]]
 name = "MapKeys"
@@ -7801,7 +7801,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleObject, root::JS::MutableHandleValue) -> bool"
 file = "engine/object.rs"
-line = 1383
+line = 1382
 
 [[api]]
 name = "MapSet"
@@ -7810,7 +7810,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleObject, root::JS::HandleValue, root::JS::HandleValue) -> bool"
 file = "engine/object.rs"
-line = 1355
+line = 1354
 
 [[api]]
 name = "MapSize"
@@ -7819,7 +7819,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleObject) -> u32"
 file = "engine/object.rs"
-line = 1333
+line = 1332
 
 [[api]]
 name = "MapValues"
@@ -7828,7 +7828,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleObject, root::JS::MutableHandleValue) -> bool"
 file = "engine/object.rs"
-line = 1391
+line = 1390
 
 [[api]]
 name = "MaybeFreezeCtorAndPrototype"
@@ -7990,7 +7990,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, *const root::JS::HandleValueArray) -> *mut root::JSObject"
 file = "engine/object.rs"
-line = 135
+line = 136
 
 [[api]]
 name = "NewArrayObject1"
@@ -7999,7 +7999,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, usize) -> *mut root::JSObject"
 file = "engine/object.rs"
-line = 160
+line = 161
 
 [[api]]
 name = "NewCompileOptions"
@@ -8017,7 +8017,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::ClippedTime) -> *mut root::JSObject"
 file = "engine/object.rs"
-line = 1599
+line = 1598
 
 [[api]]
 name = "NewDateObject1"
@@ -8093,7 +8093,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JSNative, ::std::os::raw::c_uint, ::std::os::raw::c_uint, *const ::std::os::raw::c_char) -> *mut root::JSFunction"
 file = "engine/object.rs"
-line = 1066
+line = 1065
 
 [[api]]
 name = "NewJSAutoStructuredCloneBuffer"
@@ -8111,7 +8111,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext) -> *mut root::JSObject"
 file = "engine/object.rs"
-line = 1319
+line = 1318
 
 [[api]]
 name = "NewMappedArrayBufferWithContents"
@@ -8170,7 +8170,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext) -> *mut root::JSObject"
 file = "engine/object.rs"
-line = 1422
+line = 1421
 
 [[api]]
 name = "NewSharedArrayBuffer"
@@ -8244,7 +8244,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, *const u16, usize, root::JS::RegExpFlags) -> *mut root::JSObject"
 file = "engine/object.rs"
-line = 1674
+line = 1673
 
 [[api]]
 name = "NewWeakMapObject"
@@ -8253,7 +8253,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext) -> *mut root::JSObject"
 file = "engine/object.rs"
-line = 1519
+line = 1518
 
 [[api]]
 name = "NewWindowProxy"
@@ -8328,7 +8328,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::Handle<*mut root::JSObject>, *mut bool) -> bool"
 file = "engine/object.rs"
-line = 1608
+line = 1607
 
 [[api]]
 name = "ObjectIsRegExp"
@@ -8337,7 +8337,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::Handle<*mut root::JSObject>, *mut bool) -> bool"
 file = "engine/object.rs"
-line = 1685
+line = 1684
 
 [[api]]
 name = "OrdinaryHasInstance"
@@ -8535,7 +8535,7 @@ source = "gluebindings"
 status = "implemented"
 signature = "(root::JS::Value) -> *const root::JSJitInfo"
 file = "engine/object.rs"
-line = 1115
+line = 1114
 
 [[api]]
 name = "RUST_INTERNED_STRING_TO_JSID"
@@ -8973,7 +8973,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleObject, root::JS::HandleValue) -> bool"
 file = "engine/object.rs"
-line = 1449
+line = 1448
 
 [[api]]
 name = "SetAllocationMetadataBuilder"
@@ -9025,7 +9025,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleObject) -> bool"
 file = "engine/object.rs"
-line = 1466
+line = 1465
 
 [[api]]
 name = "SetContextProfilingStack"
@@ -9072,7 +9072,7 @@ source = "gluebindings"
 status = "implemented"
 signature = "(root::JS::MutableHandle<root::JS::PropertyDescriptor>, root::JS::HandleValue, u32) -> ()"
 file = "engine/object.rs"
-line = 627
+line = 628
 
 [[api]]
 name = "SetDebuggerMallocSizeOf"
@@ -9089,7 +9089,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleObject, root::JS::HandleValue, *mut bool) -> bool"
 file = "engine/object.rs"
-line = 1457
+line = 1456
 
 [[api]]
 name = "SetDestroyRealmCallback"
@@ -9108,7 +9108,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleObject, root::JS::MutableHandleValue) -> bool"
 file = "engine/object.rs"
-line = 1486
+line = 1485
 
 [[api]]
 name = "SetFilenameValidationCallback"
@@ -9125,7 +9125,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleObject, root::JS::HandleValue, root::JS::HandleValue) -> bool"
 file = "engine/object.rs"
-line = 1494
+line = 1493
 
 [[api]]
 name = "SetFunctionNativeReserved"
@@ -9134,7 +9134,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSObject, usize, *const root::JS::Value) -> ()"
 file = "engine/object.rs"
-line = 1103
+line = 1102
 
 [[api]]
 name = "SetGCSliceCallback"
@@ -9153,7 +9153,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleObject, root::JS::HandleValue, *mut bool) -> bool"
 file = "engine/object.rs"
-line = 1440
+line = 1439
 
 [[api]]
 name = "SetHostCleanupFinalizationRegistryCallback"
@@ -9191,7 +9191,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleObject, root::JS::MutableHandleValue) -> bool"
 file = "engine/object.rs"
-line = 1470
+line = 1469
 
 [[api]]
 name = "SetLowMemoryState"
@@ -9340,7 +9340,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleObject, root::JS::HandleId, root::JS::HandleValue, root::JS::HandleValue, *const root::JS::Handle<root::JS::PropertyDescriptor>, *mut root::JS::ObjectOpResult) -> bool"
 file = "engine/object.rs"
-line = 417
+line = 418
 
 [[api]]
 name = "SetProxyPrivate"
@@ -9479,7 +9479,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleObject) -> u32"
 file = "engine/object.rs"
-line = 1436
+line = 1435
 
 [[api]]
 name = "SetStackFormat"
@@ -9514,7 +9514,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleObject, root::JS::MutableHandleValue) -> bool"
 file = "engine/object.rs"
-line = 1478
+line = 1477
 
 [[api]]
 name = "SetWaitCallback"
@@ -9540,7 +9540,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, root::JS::HandleObject, root::JS::HandleValue, root::JS::HandleValue) -> bool"
 file = "engine/object.rs"
-line = 1565
+line = 1564
 
 [[api]]
 name = "SetWindowProxy"
@@ -9633,7 +9633,7 @@ source = "gluebindings"
 status = "implemented"
 signature = "(*const root::JS::PersistentRootedIdVector, *mut usize) -> *const root::jsid"
 file = "engine/object.rs"
-line = 219
+line = 220
 
 [[api]]
 name = "StackGCVectorStringAtIndex"
@@ -9642,7 +9642,7 @@ source = "gluebindings"
 status = "implemented"
 signature = "(root::JS::Handle< root::JS::StackGCVector<*mut root::JSString, root::js::TempAllocPolicy>, >, u32) -> *const *mut root::JSString"
 file = "engine/object.rs"
-line = 348
+line = 349
 
 [[api]]
 name = "StackGCVectorStringLength"
@@ -9651,7 +9651,7 @@ source = "gluebindings"
 status = "implemented"
 signature = "(root::JS::Handle< root::JS::StackGCVector<*mut root::JSString, root::js::TempAllocPolicy>, >) -> u32"
 file = "engine/object.rs"
-line = 335
+line = 336
 
 [[api]]
 name = "StackGCVectorValueAtIndex"
@@ -9660,7 +9660,7 @@ source = "gluebindings"
 status = "implemented"
 signature = "(root::JS::Handle< root::JS::StackGCVector<root::JS::Value, root::js::TempAllocPolicy>, >, u32) -> *const root::JS::Value"
 file = "engine/object.rs"
-line = 341
+line = 342
 
 [[api]]
 name = "StackGCVectorValueLength"
@@ -9669,7 +9669,7 @@ source = "gluebindings"
 status = "implemented"
 signature = "(root::JS::Handle< root::JS::StackGCVector<root::JS::Value, root::js::TempAllocPolicy>, >) -> u32"
 file = "engine/object.rs"
-line = 329
+line = 330
 
 [[api]]
 name = "StartCollectingDelazifications"
