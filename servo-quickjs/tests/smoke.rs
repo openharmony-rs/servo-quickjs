@@ -63,7 +63,8 @@ fn eval_class_exotic_gc() {
 
         let mut class_id: JSClassID = 0;
         JS_NewClassID(&mut class_id);
-        let exotic = Box::leak(Box::new(JSClassExoticMethods {
+        // The class keeps a pointer to its methods until the runtime is freed.
+        let exotic = Box::into_raw(Box::new(JSClassExoticMethods {
             get_own_property: Some(exotic_get_own_property),
             ..Default::default()
         }));
@@ -95,5 +96,6 @@ fn eval_class_exotic_gc() {
 
         JS_FreeContext(ctx);
         JS_FreeRuntime(rt);
+        drop(Box::from_raw(exotic));
     }
 }
