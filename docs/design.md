@@ -201,8 +201,12 @@ The cost is memory: values stay alive until the end of the task. A build with `Q
   followed by the pointer size and byte order, a different one returns `Failure_BadBuildId`, an op
   that fails returns `Throw`, and muted errors and the URL come from the encoding, not the decode
   options. Without an op, which SpiderMonkey requires, encoding and decoding return `Throw` too.
-  Damaged headers, truncated data and trailing bytes return `Failure_BadDecode`, and the
-  stencil copies the bytes, so it never borrows the caller's buffer. The bytecode itself is not
+  Damaged headers, truncated data and trailing bytes return `Failure_BadDecode`. The stencil
+  copies the bytecode, except with `mozjs::quickjs::decode_stencil_borrowing` and the JSAPI's
+  `borrowBuffer` (borrowed bytecode), where it reads it from the caller's buffer, which the caller
+  keeps until it releases the stencil, as SpiderMonkey requires; a collection of delazifications
+  started on such a stencil copies the bytecode first, as its reference, which Finish hands out,
+  can outlive the caller's. The bytecode itself is not
   checked, and unlike SpiderMonkey's the encoding has no hash of its content: QuickJS's bytecode
   reader checks its version but verifies neither opcodes, operands nor jump targets, so bytes
   changed after encoding can crash the process or run differently when instantiated. The

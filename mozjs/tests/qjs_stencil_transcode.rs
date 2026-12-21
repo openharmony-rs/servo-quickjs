@@ -465,23 +465,35 @@ fn encode_without_source(cx: &mut JSContext, stencil: *mut Stencil) -> Vec<u8> {
     }
 }
 
-/// Decodes `bytes`, given `text`.
+/// Decodes `bytes`, given `text`, and borrowing them if `borrow`.
 fn decode_given(
     cx: &mut JSContext,
     options: &CompileOptionsWrapper,
     bytes: &[u8],
-    text: &str,
+    text: Option<&str>,
+    borrow: bool,
 ) -> Result<OwnedStencil, TranscodeResult> {
     let mut stencil = ptr::null_mut();
     let result = unsafe {
-        mozjs::quickjs::decode_stencil_with_source(
-            cx.raw_cx(),
-            options.ptr,
-            bytes.as_ptr(),
-            bytes.len(),
-            text,
-            &mut stencil,
-        )
+        if borrow {
+            mozjs::quickjs::decode_stencil_borrowing(
+                cx.raw_cx(),
+                options.ptr,
+                bytes.as_ptr(),
+                bytes.len(),
+                text,
+                &mut stencil,
+            )
+        } else {
+            mozjs::quickjs::decode_stencil_with_source(
+                cx.raw_cx(),
+                options.ptr,
+                bytes.as_ptr(),
+                bytes.len(),
+                text.unwrap(),
+                &mut stencil,
+            )
+        }
     };
     if result != TranscodeResult::Ok {
         assert!(stencil.is_null());
@@ -504,15 +516,17 @@ fn given_text_has_the_encoded_length() {
         let stencil = compile(cx, &options, SOURCE, false);
         let without = encode_without_source(cx, *stencil);
         let longer = format!("{SOURCE} ");
-        for text in [&longer[..], &SOURCE[..SOURCE.len() - 1], ""] {
-            assert_eq!(
-                decode_given(cx, &options, &without, text).err(),
-                Some(TranscodeResult::Failure_BadDecode)
-            );
-            assert!(!JS_IsExceptionPending(cx));
+        for borrow in [false, true] {
+            for text in [&longer[..], &SOURCE[..SOURCE.len() - 1], ""] {
+                assert_eq!(
+                    decode_given(cx, &options, &without, Some(text), borrow).err(),
+                    Some(TranscodeResult::Failure_BadDecode)
+                );
+                assert!(!JS_IsExceptionPending(cx));
+            }
+            let decoded = decode_given(cx, &options, &without, Some(SOURCE), borrow).unwrap();
+            assert_eq!(run(cx, &options, &decoded).to_int32(), 42);
         }
-        let decoded = decode_given(cx, &options, &without, SOURCE).unwrap();
-        assert_eq!(run(cx, &options, &decoded).to_int32(), 42);
     });
 }
 
@@ -582,6 +596,52 @@ fn function_source_survives_transcoding() {
             mRawPtr: decoded,
         });
         assert!(run(cx, &options, &decoded).to_boolean());
+    });
+}
+
+/// A stencil decoded without copying reads its bytecode from the caller's buffer, which outlives
+/// it.
+#[test]
+fn borrowing_decode() {
+    with_global(|cx| unsafe {
+        let options = CompileOptionsWrapper::new(cx, c"https://example.com/b.js".to_owned(), 1);
+        let stencil = compile(cx, &options, SOURCE, false);
+        let with_text = encode(cx, *stencil).unwrap();
+        let (mut data, mut len) = (ptr::null_mut(), 0);
+        assert_eq!(
+            mozjs::quickjs::encode_stencil_without_source(
+                cx.raw_cx(),
+                *stencil,
+                &mut data,
+                &mut len
+            ),
+            TranscodeResult::Ok
+        );
+        let without = std::slice::from_raw_parts(data, len).to_vec();
+        FreeTranscodeBuffer(data, len);
+        for (bytes, source) in [(&with_text, None), (&without, Some(SOURCE))] {
+            let buffer = bytes.clone();
+            let mut decoded = ptr::null_mut();
+            assert_eq!(
+                mozjs::quickjs::decode_stencil_borrowing(
+                    cx.raw_cx(),
+                    options.ptr,
+                    buffer.as_ptr(),
+                    buffer.len(),
+                    source,
+                    &mut decoded
+                ),
+                TranscodeResult::Ok
+            );
+            let decoded = OwnedStencil::from_raw(already_AddRefed {
+                _phantom_0: Default::default(),
+                mRawPtr: decoded,
+            });
+            assert_eq!(run(cx, &options, &decoded).to_int32(), 42);
+            assert_eq!(encode(cx, *decoded).unwrap(), with_text);
+            drop(decoded);
+            drop(buffer);
+        }
     });
 }
 
@@ -912,4 +972,42 @@ fn debugger_between_compile_and_instantiate() {
     }
     gc(cx);
     assert_eq!(mozjs::quickjs::realm_count(), start);
+}
+
+/// A collection started on a stencil decoded without copying copies the bytecode: the reference
+/// the collection holds, which Finish hands out, outlives the caller's, after which the caller
+/// may free its buffer.
+#[test]
+fn collection_copies_borrowed_bytecode() {
+    with_global(|cx| unsafe {
+        let options = CompileOptionsWrapper::new(cx, c"https://example.com/c.js".to_owned(), 1);
+        let compiled = compile(cx, &options, SOURCE, false);
+        let bytes = encode(cx, *compiled).unwrap();
+        let mut buffer = bytes.clone();
+        let decoded = decode_given(cx, &options, &buffer, None, true).unwrap();
+        rooted!(&in(cx) let script = instantiate(cx, &options, &decoded));
+        let mut collecting = CollectDelazificationsResult::NotSupported;
+        assert!(StartCollectingDelazifications(
+            cx,
+            script.handle(),
+            *decoded,
+            &mut collecting,
+        ));
+        assert_eq!(collecting, CollectDelazificationsResult::NewlyStarted);
+        drop(decoded);
+        buffer.fill(0);
+        drop(buffer);
+        let mut finished = ptr::null_mut();
+        assert!(mozjs::rust::wrappers2::FinishCollectingDelazifications(
+            cx,
+            script.handle(),
+            &mut finished,
+        ));
+        let finished = OwnedStencil::from_raw(already_AddRefed {
+            _phantom_0: Default::default(),
+            mRawPtr: finished,
+        });
+        assert_eq!(encode(cx, *finished).unwrap(), bytes);
+        assert_eq!(run(cx, &options, &finished).to_int32(), 42);
+    });
 }

@@ -48,8 +48,8 @@ pub(crate) enum StencilKind {
 struct Stencil {
     refs: AtomicUsize,
     /// The bytecode, without the script's text; for live code written when first needed.
-    bytecode: OnceLock<Box<[u8]>>,
-    /// The code of a script compiled in the runtime and realm that use it (patch Q82).
+    bytecode: OnceLock<Bytecode>,
+    /// The code of a script compiled in the runtime and realm that use it.
     live: Mutex<Option<LiveCode>>,
     kind: StencilKind,
     muted_errors: bool,
@@ -77,7 +77,7 @@ static ORPHANS: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
 
 impl Stencil {
     fn new(
-        bytecode: Option<Box<[u8]>>,
+        bytecode: Option<Bytecode>,
         kind: StencilKind,
         muted_errors: bool,
         source: Option<ScriptSource>,
@@ -163,7 +163,7 @@ impl Stencil {
             return;
         }
         if let Ok(bytecode) = write_bytecode(cx.qctx(), code) {
-            let _ = self.bytecode.set(bytecode);
+            let _ = self.bytecode.set(Bytecode::Owned(bytecode));
         }
     }
 
@@ -171,10 +171,11 @@ impl Stencil {
     /// again from the source in a runtime of its own.
     ///
     /// # Safety
-    /// `cx` is the calling thread's runtime, if any.
+    /// `cx` is the calling thread's runtime, if any. The stencil is used through a reference of
+    /// the embedder's, as `Bytecode::bytes` requires.
     unsafe fn bytecode(&self, cx: Option<&Cx>) -> Result<&[u8], (root::JSExnType, String)> {
         if let Some(bytecode) = self.bytecode.get() {
-            return Ok(bytecode);
+            return Ok(bytecode.bytes());
         }
         let code = cx.and_then(|cx| {
             let live = self.lock_live();
@@ -187,15 +188,56 @@ impl Stencil {
                 "stencil without bytecode or source".to_owned(),
             ))?;
             let bytecode = compile(0, &source.url, &source.buffer, self.kind)?;
-            return Ok(self.bytecode.get_or_init(|| bytecode));
+            return Ok(self
+                .bytecode
+                .get_or_init(|| Bytecode::Owned(bytecode))
+                .bytes());
         };
         let written = write_bytecode(cx.qctx(), code);
         q::JS_FreeValueRT(cx.rt, code);
         let written = written?;
-        let bytecode = self.bytecode.get_or_init(|| written);
+        let bytecode = self.bytecode.get_or_init(|| Bytecode::Owned(written));
         // Once instantiated, the code is only kept for this.
         self.drop_live_code_unless(|l| !l.instantiated);
-        Ok(bytecode)
+        Ok(bytecode.bytes())
+    }
+}
+
+enum Bytecode {
+    Owned(Box<[u8]>),
+    /// The `len` bytes at `data` of an encoding that the embedder keeps alive and unchanged while
+    /// it holds a reference to the stencil (`decode_stencil_borrowing`), and a copy of them, made
+    /// when a collection of delazifications takes a reference of its own (`own`).
+    Borrowed {
+        data: *const u8,
+        len: usize,
+        copy: OnceLock<Box<[u8]>>,
+    },
+}
+
+impl Bytecode {
+    /// # Safety
+    /// For borrowed bytes without a copy, the stencil is used through a reference that the
+    /// embedder that decoded it holds, so that its buffer is alive and unchanged.
+    unsafe fn bytes(&self) -> &[u8] {
+        match self {
+            Bytecode::Owned(bytes) => bytes,
+            Bytecode::Borrowed { data, len, copy } => match copy.get() {
+                Some(copy) => copy,
+                None => std::slice::from_raw_parts(*data, *len),
+            },
+        }
+    }
+
+    /// Copies borrowed bytes, which a reference to the stencil that the embedder does not hold
+    /// reads from then on.
+    ///
+    /// # Safety
+    /// As `bytes`.
+    unsafe fn own(&self) {
+        if let Bytecode::Borrowed { copy, .. } = self {
+            copy.get_or_init(|| self.bytes().into());
+        }
     }
 }
 
@@ -444,7 +486,7 @@ unsafe fn compile_utf8_to_stencil(
     fc.failed = None;
     match compile(fc.stack_quota, &options.filename, &source, kind) {
         Ok(bytecode) => Box::into_raw(Box::new(Stencil::new(
-            Some(bytecode),
+            Some(Bytecode::Owned(bytecode)),
             kind,
             options.base._base.mutedErrors_,
             Some(script_source(options, source)),
@@ -930,12 +972,18 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Decodes what `encode` wrote, copying it. `introduction_type` is the decode options'. `text` is
-/// the script's text for an encoding without it.
+/// Decodes what `encode` wrote, copying its bytecode unless `borrow`. `introduction_type` is the
+/// decode options'. `text` is the script's text for an encoding without it, which must have the
+/// length of the encoded one.
+///
+/// # Safety
+/// `introduction_type` is null or a static string. With `borrow`, `bytes` stays alive and
+/// unchanged while the caller holds a reference to the stencil.
 unsafe fn decode(
     bytes: &[u8],
     introduction_type: *const c_char,
     text: Option<&[u8]>,
+    borrow: bool,
 ) -> Result<Stencil, root::JS::TranscodeResult> {
     use root::JS::TranscodeResult::{Failure_BadBuildId, Failure_BadDecode, Throw};
     let mut reader = Reader(bytes);
@@ -980,8 +1028,17 @@ unsafe fn decode(
     if !reader.0.is_empty() {
         return Err(Failure_BadDecode);
     }
+    let bytecode = if borrow {
+        Bytecode::Borrowed {
+            data: bytecode.as_ptr(),
+            len: bytecode.len(),
+            copy: OnceLock::new(),
+        }
+    } else {
+        Bytecode::Owned(bytecode.into())
+    };
     Ok(Stencil::new(
-        Some(bytecode.into()),
+        Some(bytecode),
         kind,
         flags & FLAG_MUTED_ERRORS != 0,
         source,
@@ -1007,12 +1064,19 @@ unsafe fn take_encoding(
 }
 
 /// Decodes `len` bytes at `data` into `*out_stencil`, which is null on failure. `text` is the
-/// script's text for an encoding without it.
+/// script's text for an encoding without it. With `borrow`, the stencil reads its bytecode from
+/// `data`.
+///
+/// # Safety
+/// `data` points to `len` bytes, `introduction_type` is null or a static string, and
+/// `out_stencil` is null or valid for a write. With `borrow`, the bytes stay alive and unchanged
+/// while the caller holds a reference to the stencil, this one or one it adds.
 pub(crate) unsafe fn decode_into(
     data: *const u8,
     len: usize,
     introduction_type: *const c_char,
     text: Option<&[u8]>,
+    borrow: bool,
     out_stencil: *mut *mut root::JS::Stencil,
 ) -> root::JS::TranscodeResult {
     if out_stencil.is_null() {
@@ -1027,7 +1091,7 @@ pub(crate) unsafe fn decode_into(
     } else {
         std::slice::from_raw_parts(data, len)
     };
-    match decode(bytes, introduction_type, text) {
+    match decode(bytes, introduction_type, text, borrow) {
         Ok(stencil) => {
             *out_stencil = Box::into_raw(Box::new(stencil)) as *mut root::JS::Stencil;
             root::JS::TranscodeResult::Ok
@@ -1129,6 +1193,7 @@ pub(crate) unsafe fn DecodeStencil_C(
         len,
         compile_introduction_type(options),
         None,
+        false,
         out_stencil,
     );
     throw_for(cx, result);
@@ -1150,24 +1215,31 @@ pub(crate) unsafe fn DecodeStencilOffThread_C(
         len,
         compile_introduction_type(options),
         None,
+        false,
         out_stencil,
     )
 }
 
-/// `DecodeStencil_C` for an encoding without the script's text, which `text` is.
+/// `DecodeStencil_C` given the script's text, for an encoding without it, and reading the bytecode
+/// from `data` if `borrow`.
+///
+/// # Safety
+/// As `DecodeStencil_C`, and with `borrow` as `decode_into`.
 pub(crate) unsafe fn decode_stencil_with_text(
     cx: *mut root::JSContext,
     options: *const root::JS::ReadOnlyCompileOptions,
     data: *const u8,
     len: usize,
-    text: &[u8],
+    text: Option<&[u8]>,
+    borrow: bool,
     out_stencil: *mut *mut root::JS::Stencil,
 ) -> root::JS::TranscodeResult {
     let result = decode_into(
         data,
         len,
         compile_introduction_type(options),
-        Some(text),
+        text,
+        borrow,
         out_stencil,
     );
     throw_for(cx, result);
@@ -1185,7 +1257,11 @@ unsafe fn compile_introduction_type(
 }
 
 /// The JSAPI form of `DecodeStencil_C`, for a `TranscodeRange` of what `EncodeStencil_C`
-/// encoded. The stencil never borrows the range, whatever `borrowBuffer` says.
+/// encoded. With `borrowBuffer`, the stencil reads its bytecode from the range, as in
+/// SpiderMonkey.
+///
+/// # Safety
+/// As `decode_range`.
 pub(crate) unsafe fn DecodeStencil(
     cx: *mut root::JSContext,
     options: *const root::JS::ReadOnlyDecodeOptions,
@@ -1207,6 +1283,10 @@ pub(crate) unsafe fn DecodeStencil1(
     decode_range(options, range, stencilOut)
 }
 
+/// # Safety
+/// `options` is null or valid, `range` null or a range of readable bytes, and `stencilOut` null or
+/// valid for a write. With `borrowBuffer`, as `decode_into` with `borrow`: the range stays alive
+/// and unchanged while the caller holds a reference to the stencil, as SpiderMonkey requires.
 unsafe fn decode_range(
     options: *const root::JS::ReadOnlyDecodeOptions,
     range: *const root::JS::TranscodeRange,
@@ -1228,16 +1308,17 @@ unsafe fn decode_range(
         (false, false) if end >= start => end - start,
         (false, false) => return root::JS::TranscodeResult::Failure_BadDecode,
     };
-    let introduction_type = if options.is_null() {
-        ptr::null()
+    let (introduction_type, borrow) = if options.is_null() {
+        (ptr::null(), false)
     } else {
-        (*options).introductionType
+        ((*options).introductionType, (*options).borrowBuffer)
     };
     decode_into(
         range.mStart.mPtr as *const u8,
         len,
         introduction_type,
         None,
+        borrow,
         stencilOut,
     )
 }
@@ -1300,8 +1381,13 @@ unsafe fn start_collecting(
             root::JS::CollectDelazificationsResult::NotSupported
         } else {
             StencilAddRef(stencil);
+            let s = &*(stencil as *const Stencil);
+            // The record's reference can outlive the caller's, and with it borrowed bytes.
+            if let Some(bytecode) = s.bytecode.get() {
+                bytecode.own();
+            }
             if let Some(cx) = super::try_current() {
-                (*data).own_code = (*(stencil as *const Stencil)).give_up_live_code(cx, code);
+                (*data).own_code = s.give_up_live_code(cx, code);
             }
             root::JS::CollectDelazificationsResult::NewlyStarted
         }

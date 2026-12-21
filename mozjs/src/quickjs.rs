@@ -278,7 +278,8 @@ pub fn obj_usage() -> (usize, usize) {
 /// are validated against the script's body.
 ///
 /// # Safety
-/// As `EncodeStencil_C`: `cx` and `stencil` must be live; on success the caller frees
+/// As `EncodeStencil_C`: `stencil` must be live, and `cx` the calling thread's context or null,
+/// as on a thread without a runtime (`EncodeStencilOffThread_C`); on success the caller frees
 /// `*out_data` with `FreeTranscodeBuffer`.
 pub unsafe fn encode_stencil_without_source(
     cx: *mut crate::jsapi::JSContext,
@@ -305,7 +306,43 @@ pub unsafe fn decode_stencil_with_source(
     source: &str,
     out_stencil: *mut *mut crate::jsapi::JS::Stencil,
 ) -> crate::jsapi::JS::TranscodeResult {
-    crate::engine::decode_stencil_with_text(cx, options, data, len, source.as_bytes(), out_stencil)
+    crate::engine::decode_stencil_with_text(
+        cx,
+        options,
+        data,
+        len,
+        Some(source.as_bytes()),
+        false,
+        out_stencil,
+    )
+}
+
+/// Decodes like `DecodeStencil_C`, or like `decode_stencil_with_source` when given the script's
+/// text, without copying the bytecode: the stencil reads it from `data` when it is instantiated
+/// or encoded. A collection of delazifications started on the stencil copies it first, so that
+/// the reference the collection holds, which `FinishCollectingDelazifications` hands out, never
+/// reads `data`.
+///
+/// # Safety
+/// As `DecodeStencil_C`, and the caller keeps the `len` bytes at `data` alive and unchanged until
+/// it releases the stencil: the reference this returns and any it adds with `StencilAddRef`.
+pub unsafe fn decode_stencil_borrowing(
+    cx: *mut crate::jsapi::JSContext,
+    options: *const crate::jsapi::JS::ReadOnlyCompileOptions,
+    data: *const u8,
+    len: usize,
+    source: Option<&str>,
+    out_stencil: *mut *mut crate::jsapi::JS::Stencil,
+) -> crate::jsapi::JS::TranscodeResult {
+    crate::engine::decode_stencil_with_text(
+        cx,
+        options,
+        data,
+        len,
+        source.map(str::as_bytes),
+        true,
+        out_stencil,
+    )
 }
 
 /// The live JSObject and DOM stub counts and byte sizes, in the order
