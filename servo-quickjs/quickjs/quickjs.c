@@ -357,6 +357,18 @@ struct JSRuntime {
     uint8_t gc_pass;
     uint32_t gc_number;
     size_t malloc_gc_threshold;
+    /* Servo: below this heap size, the heap triggers no GC (0 by default);
+       the heap size after the last GC; the start-up phase that the embedder
+       asked for, when it began and how long it may last; whether the
+       embedder set malloc_gc_threshold itself (JS_SetGCThresholdFloor,
+       JS_SetGCStartupTimeLimit, JS_MaybeRunGC, JS_SetGCThreshold,
+       patch Q76) */
+    size_t gc_threshold_floor;
+    size_t gc_last_heap_size;
+    BOOL gc_startup : 8;
+    BOOL gc_threshold_set : 8;
+    int64_t gc_startup_ms;
+    uint32_t gc_startup_time_limit_ms;
     /* Servo: memory the embedder allocated for objects, and the amount of it
        that triggers a GC (JS_AddAssociatedMemory, patch Q43) */
     size_t malloc_associated;
@@ -2008,6 +2020,75 @@ static size_t js_associated_gc_threshold(size_t associated, BOOL high_frequency)
     return (size_t)((double)base * growth);
 }
 
+/* Servo (patch Q76): an embedder may ask for a start-up phase in which the
+   heap triggers no GC below a floor (JS_SetGCThresholdFloor). It ends at the
+   first GC, at the first JS_MaybeRunGC, or once it has lasted longer than a
+   time limit; the clock is read only where Q70 would have collected, so about
+   once per doubling of the heap. Afterwards the floor is at most
+   JS_GC_THRESHOLD_FLOOR_AFTER_STARTUP. A floor is at most half of the memory
+   limit. */
+#define JS_GC_THRESHOLD_FLOOR_AFTER_STARTUP ((size_t)4 << 20)
+#define JS_GC_STARTUP_TIME_LIMIT_MS 10000
+
+static int64_t js_gc_clock_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static size_t js_gc_floor(JSRuntime *rt)
+{
+    size_t half_limit = rt->malloc_ctx.malloc_state.malloc_limit / 2;
+    return rt->gc_threshold_floor < half_limit ? rt->gc_threshold_floor : half_limit;
+}
+
+/* Servo (patch Q76): the heap's trigger after a GC that left 'heap': twice
+   that (Q70), and not below the floor */
+static size_t js_gc_threshold(JSRuntime *rt, size_t heap)
+{
+    size_t floor = js_gc_floor(rt);
+    return heap + heap > floor ? heap + heap : floor;
+}
+
+/* Servo (patch Q76): lowers the heap's trigger to what 'heap' gives, unless
+   the embedder set it */
+static void js_lower_gc_threshold(JSRuntime *rt, size_t heap)
+{
+    size_t threshold = js_gc_threshold(rt, heap);
+    if (!rt->gc_threshold_set && threshold < rt->malloc_gc_threshold)
+        rt->malloc_gc_threshold = threshold;
+}
+
+/* Servo (patch Q76) */
+static void js_end_gc_startup(JSRuntime *rt)
+{
+    rt->gc_startup = FALSE;
+    if (rt->gc_threshold_floor > JS_GC_THRESHOLD_FLOOR_AFTER_STARTUP)
+        rt->gc_threshold_floor = JS_GC_THRESHOLD_FLOOR_AFTER_STARTUP;
+    if (!rt->gc_threshold_set)
+        rt->malloc_gc_threshold = js_gc_threshold(rt, rt->gc_last_heap_size);
+}
+
+/* Servo (patch Q76): in start-up, the heap reached the point where Q70 would
+   have collected. Returns whether to collect: above the floor, or once
+   start-up has lasted too long and the heap is above the trigger that
+   follows it. Otherwise the next such point is where the heap has doubled. */
+static BOOL js_gc_startup_check(JSRuntime *rt, size_t size)
+{
+    size_t heap = rt->malloc_ctx.malloc_state.malloc_size + size;
+    size_t threshold = js_gc_threshold(rt, rt->gc_last_heap_size);
+
+    if (heap > threshold)
+        return TRUE;
+    if (js_gc_clock_ms() - rt->gc_startup_ms >= rt->gc_startup_time_limit_ms) {
+        js_end_gc_startup(rt);
+        return heap > rt->malloc_gc_threshold;
+    }
+    rt->malloc_gc_threshold = heap + heap < threshold ? heap + heap : threshold;
+    return FALSE;
+}
+
 static void js_trigger_gc(JSRuntime *rt, size_t size)
 {
     BOOL force_gc, heap_gc;
@@ -2016,6 +2097,8 @@ static void js_trigger_gc(JSRuntime *rt, size_t size)
 #else
     heap_gc = ((rt->malloc_ctx.malloc_state.malloc_size + size) >
                rt->malloc_gc_threshold);
+    if (heap_gc && rt->gc_startup && !rt->gc_threshold_set) /* Servo (patch Q76) */
+        heap_gc = js_gc_startup_check(rt, size);
     force_gc = heap_gc ||
         rt->malloc_associated > rt->associated_gc_threshold; /* Servo (patch Q43) */
 #endif
@@ -2026,11 +2109,18 @@ static void js_trigger_gc(JSRuntime *rt, size_t size)
 #endif
         JS_RunGC(rt);
         /* Servo (patch Q43): a GC that only the associated memory triggered
-           leaves the heap's own trigger as it is. Servo: the next one when
-           the heap has doubled, instead of grown by half (Q70) */
-        if (heap_gc)
+           leaves the heap's own trigger as it is, unless Q76 lowers it or
+           ends start-up. Servo: the next one when the heap has doubled,
+           instead of grown by half (Q70) */
+        if (heap_gc) {
             rt->malloc_gc_threshold = rt->malloc_ctx.malloc_state.malloc_size +
                 rt->malloc_ctx.malloc_state.malloc_size;
+            /* Servo (patch Q76): not below the floor; replaces a trigger
+               that the embedder set */
+            if (rt->malloc_gc_threshold < js_gc_floor(rt))
+                rt->malloc_gc_threshold = js_gc_floor(rt);
+            rt->gc_threshold_set = FALSE;
+        }
     }
 }
 
@@ -2367,6 +2457,7 @@ JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque)
     rt->malloc_ctx.mf = *mf;
     rt->malloc_ctx.malloc_state = ms;
     rt->malloc_gc_threshold = 256 * 1024;
+    rt->gc_startup_time_limit_ms = JS_GC_STARTUP_TIME_LIMIT_MS; /* Servo (patch Q76) */
     rt->associated_gc_threshold = js_associated_gc_threshold(0, FALSE); /* Servo (patch Q43) */
 
     init_list_head(&rt->context_list);
@@ -2511,12 +2602,53 @@ JSRuntime *JS_NewRuntime(void)
 void JS_SetMemoryLimit(JSRuntime *rt, size_t limit)
 {
     rt->malloc_ctx.malloc_state.malloc_limit = limit;
+    /* Servo (patch Q76): the floor is at most half of the limit */
+    if (rt->gc_threshold_floor)
+        js_lower_gc_threshold(rt, rt->gc_last_heap_size);
 }
 
 /* use -1 to disable automatic GC */
 void JS_SetGCThreshold(JSRuntime *rt, size_t gc_threshold)
 {
     rt->malloc_gc_threshold = gc_threshold;
+    rt->gc_threshold_set = TRUE; /* Servo (patch Q76) */
+}
+
+/* Servo (patch Q76) */
+void JS_SetGCThresholdFloor(JSRuntime *rt, size_t floor)
+{
+    rt->gc_threshold_floor = floor;
+    rt->gc_startup = floor != 0;
+    if (rt->gc_startup)
+        rt->gc_startup_ms = js_gc_clock_ms();
+    js_lower_gc_threshold(rt, rt->gc_last_heap_size);
+}
+
+/* Servo (patch Q76) */
+void JS_SetGCStartupTimeLimit(JSRuntime *rt, uint32_t ms)
+{
+    rt->gc_startup_time_limit_ms = ms;
+}
+
+/* Servo (patch Q76): a GC if the heap has grown by a quarter, and by at least
+   1 MiB, since the last one; ends start-up in any case */
+JS_BOOL JS_MaybeRunGC(JSRuntime *rt)
+{
+    size_t heap = rt->malloc_ctx.malloc_state.malloc_size;
+    size_t growth = rt->gc_last_heap_size >> 2;
+
+    if (growth < ((size_t)1 << 20))
+        growth = (size_t)1 << 20;
+    if (heap < rt->gc_last_heap_size + growth) {
+        if (rt->gc_startup)
+            js_end_gc_startup(rt);
+        js_lower_gc_threshold(rt, heap);
+        return FALSE;
+    }
+    JS_RunGC(rt);
+    if (!rt->gc_threshold_set)
+        rt->malloc_gc_threshold = js_gc_threshold(rt, rt->gc_last_heap_size);
+    return TRUE;
 }
 
 #define malloc(s) malloc_is_forbidden(s)
@@ -7536,6 +7668,12 @@ static void JS_RunGCInternal(JSRuntime *rt, BOOL remove_weak_objects)
         rt->associated_gc_threshold =
             js_associated_gc_threshold(rt->malloc_associated, high_frequency);
     }
+    /* Servo (patch Q76) */
+    rt->gc_last_heap_size = rt->malloc_ctx.malloc_state.malloc_size;
+    if (rt->gc_startup)
+        js_end_gc_startup(rt);
+    else
+        js_lower_gc_threshold(rt, rt->gc_last_heap_size);
 }
 
 void JS_RunGC(JSRuntime *rt)

@@ -18,6 +18,11 @@ use crate::jsapi::JSObject;
 
 pub use servo_quickjs as sys;
 
+/// The heap size in MiB below which the runtime of a page collects no cycles during its start-up,
+/// for `JSGC_ALLOCATION_THRESHOLD` (Q76). The embedder sets it only for runtimes whose pages it
+/// hints with `JS_MaybeGC` after their load.
+pub const GC_STARTUP_FLOOR_MIB: u32 = 48;
+
 /// Creates a DOM stub in the current realm and gives it ownership of the DOM node.
 ///
 /// # Safety

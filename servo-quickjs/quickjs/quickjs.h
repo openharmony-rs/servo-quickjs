@@ -409,6 +409,22 @@ JSRuntime *JS_NewRuntime(void);
 void JS_SetRuntimeInfo(JSRuntime *rt, const char *info);
 void JS_SetMemoryLimit(JSRuntime *rt, size_t limit);
 void JS_SetGCThreshold(JSRuntime *rt, size_t gc_threshold);
+/* Servo: starts a start-up phase in which the heap's size triggers no GC
+   below 'floor' bytes (at most half of the memory limit; no floor by
+   default, 0 removes it). Start-up ends at the first GC, at the first
+   JS_MaybeRunGC, or, once it has lasted longer than the time limit, the next
+   time the heap has doubled; the floor is then at most 4 MiB. Otherwise the
+   heap triggers a GC at the latest when it has doubled since the last GC, or
+   since the last JS_MaybeRunGC that did not collect, and not below the
+   floor, unless JS_SetGCThreshold set the trigger. An embedder that sets a
+   floor calls JS_MaybeRunGC once its page has loaded (patch Q76) */
+void JS_SetGCThresholdFloor(JSRuntime *rt, size_t floor);
+/* Servo: the longest start-up phase, in milliseconds since
+   JS_SetGCThresholdFloor (10 s by default; patch Q76) */
+void JS_SetGCStartupTimeLimit(JSRuntime *rt, uint32_t ms);
+/* Servo: runs a GC if the heap has grown by a quarter, and by at least 1 MiB,
+   since the last one; returns whether it did. Ends start-up (patch Q76) */
+JS_BOOL JS_MaybeRunGC(JSRuntime *rt);
 /* use 0 to disable maximum stack size check */
 void JS_SetMaxStackSize(JSRuntime *rt, size_t stack_size);
 /* should be called when changing thread to update the stack top value

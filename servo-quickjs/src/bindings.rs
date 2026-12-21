@@ -210,6 +210,15 @@ unsafe extern "C" {
     pub fn JS_SetGCThreshold(rt: *mut JSRuntime, gc_threshold: usize);
 }
 unsafe extern "C" {
+    pub fn JS_SetGCThresholdFloor(rt: *mut JSRuntime, floor: usize);
+}
+unsafe extern "C" {
+    pub fn JS_SetGCStartupTimeLimit(rt: *mut JSRuntime, ms: u32);
+}
+unsafe extern "C" {
+    pub fn JS_MaybeRunGC(rt: *mut JSRuntime) -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
     pub fn JS_SetMaxStackSize(rt: *mut JSRuntime, stack_size: usize);
 }
 unsafe extern "C" {

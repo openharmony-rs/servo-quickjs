@@ -244,7 +244,14 @@ pub(crate) unsafe fn JS_SetGCParameter(
     key: root::JSGCParamKey,
     value: u32,
 ) {
-    Cx::from_raw(cx).gc_params.borrow_mut().insert(key, value);
+    let cx = Cx::from_raw(cx);
+    // A start-up phase in which the heap triggers no collection below this many MiB, until the
+    // first collection, the first `JS_MaybeGC` or a time limit; 0 ends it (Q76). Unlike
+    // SpiderMonkey's, the threshold does not apply after start-up.
+    if key == root::JSGCParamKey::JSGC_ALLOCATION_THRESHOLD {
+        q::JS_SetGCThresholdFloor(cx.rt, (value as usize) << 20);
+    }
+    cx.gc_params.borrow_mut().insert(key, value);
 }
 
 pub(crate) unsafe fn JS_AddExtraGCRootsTracer(

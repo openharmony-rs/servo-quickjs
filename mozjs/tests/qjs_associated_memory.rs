@@ -14,15 +14,15 @@ use std::sync::LazyLock;
 use mozjs::context::JSContext;
 use mozjs::gc::Traceable;
 use mozjs::jsapi::{
-    self, AddAssociatedMemory, GCContext, Heap, JSClass, JSClassOps, JSObject, JSTracer, MemoryUse,
-    OnNewGlobalHookOption, RemoveAssociatedMemory, JSPROP_ENUMERATE,
+    self, AddAssociatedMemory, GCContext, Heap, JSClass, JSClassOps, JSGCParamKey, JSObject,
+    JSTracer, MemoryUse, OnNewGlobalHookOption, RemoveAssociatedMemory, JSPROP_ENUMERATE,
 };
 use mozjs::jsval::{JSVal, ObjectValue};
 use mozjs::quickjs::drain_autorelease_pool;
 use mozjs::realm::AutoRealm;
 use mozjs::rooted;
 use mozjs::rust::wrappers2::{
-    JS_DefineProperty, JS_NewGlobalObject, JS_NewObject, JS_NewPlainObject,
+    JS_DefineProperty, JS_NewGlobalObject, JS_NewObject, JS_NewPlainObject, JS_SetGCParameter,
 };
 use mozjs::rust::{JSEngine, JSEngineHandle, RealmOptions, Runtime, SIMPLE_GLOBAL_CLASS};
 
@@ -183,5 +183,41 @@ fn live_associated_memory_does_not_delay_collections() {
     assert!(
         with <= without + CYCLES / 20,
         "{with} of {CYCLES} cycles alive next to 1 GiB of live associated memory, {without} without"
+    );
+}
+
+#[test]
+fn an_associated_memory_collection_ends_start_up() {
+    const CYCLES: usize = 20_000;
+    let mut in_start_up = usize::MAX;
+    let mut after = 0;
+    finalized_by(|cx| unsafe {
+        // A start-up phase without collections below 48 MiB (Q76), which the garbage cycles
+        // below stay under.
+        JS_SetGCParameter(cx, JSGCParamKey::JSGC_ALLOCATION_THRESHOLD, 48);
+        for _ in 0..CYCLES {
+            garbage_cycle(cx, 0);
+            drain_autorelease_pool();
+        }
+        in_start_up = FINALIZED.with(Cell::get);
+        // More than the trigger of associated memory: the next allocation collects.
+        garbage_cycle(cx, 128 << 20);
+        drain_autorelease_pool();
+        garbage_cycle(cx, 0);
+        drain_autorelease_pool();
+        let collected = FINALIZED.with(Cell::get);
+        assert!(collected > CYCLES, "{collected} owners finalized");
+        // Start-up is over, so the heap's own trigger collects the next cycles.
+        for _ in 0..5 * CYCLES {
+            garbage_cycle(cx, 0);
+            drain_autorelease_pool();
+        }
+        after = FINALIZED.with(Cell::get) - collected;
+    });
+    assert_eq!(in_start_up, 0);
+    assert!(
+        after > 5 * CYCLES / 2,
+        "{after} of {} cycles finalized",
+        5 * CYCLES
     );
 }
