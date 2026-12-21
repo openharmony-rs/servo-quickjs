@@ -2026,10 +2026,11 @@ static void js_trigger_gc(JSRuntime *rt, size_t size)
 #endif
         JS_RunGC(rt);
         /* Servo (patch Q43): a GC that only the associated memory triggered
-           leaves the heap's own trigger as it is */
+           leaves the heap's own trigger as it is. Servo: the next one when
+           the heap has doubled, instead of grown by half (Q70) */
         if (heap_gc)
             rt->malloc_gc_threshold = rt->malloc_ctx.malloc_state.malloc_size +
-                (rt->malloc_ctx.malloc_state.malloc_size >> 1);
+                rt->malloc_ctx.malloc_state.malloc_size;
     }
 }
 
