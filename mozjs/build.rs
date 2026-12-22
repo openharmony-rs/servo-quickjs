@@ -41,6 +41,11 @@ fn main() {
         println!("cargo:rustc-cfg=qjs_pool_stats");
     }
     println!("cargo:rerun-if-env-changed=QJS_POOL_STATS");
+    // Tests that read freed memory on purpose don't run under ASan, which reports the read.
+    println!("cargo:rustc-check-cfg=cfg(qjs_asan)");
+    if std::env::var("CARGO_CFG_SANITIZE").is_ok_and(|s| s.split(',').any(|s| s == "address")) {
+        println!("cargo:rustc-cfg=qjs_asan");
+    }
     println!("cargo:rerun-if-changed=stub_bindings.py");
     println!("cargo:rerun-if-changed=upstream-bindgen");
     println!("cargo:rerun-if-changed=src/engine");
