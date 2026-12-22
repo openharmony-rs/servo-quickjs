@@ -256,11 +256,24 @@ typedef enum OPCodeEnum OPCodeEnum;
 #define JS_MALLOC_BLOCK_SIZE_COUNT 31
 #define JS_MALLOC_MIN_SMALL_SIZE 16
 #define JS_MALLOC_MAX_SMALL_SIZE 512
+/* Servo: clang tells ASan builds by __has_feature() and does not define
+   __SANITIZE_ADDRESS__ (Q87) */
 #if defined(__SANITIZE_ADDRESS__)
+#define JS_ADDRESS_SANITIZER
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define JS_ADDRESS_SANITIZER
+#endif
+#endif
+#if defined(JS_ADDRESS_SANITIZER) /* Servo (Q87) */
 /* use the host malloc() for all allocations */
 #define JS_MALLOC_LARGE_BLOCKS_ONLY 1
 #else
 #define JS_MALLOC_LARGE_BLOCKS_ONLY 0
+#endif
+/* Servo: ASan sees none of the blocks that the arena allocator hands out (Q87) */
+#if defined(JS_ADDRESS_SANITIZER) && !JS_MALLOC_LARGE_BLOCKS_ONLY
+#error "ASan builds need JS_MALLOC_LARGE_BLOCKS_ONLY"
 #endif
 
 /* allow iteration among the allocated blocks. Currently not used. May
