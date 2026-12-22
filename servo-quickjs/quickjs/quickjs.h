@@ -431,6 +431,18 @@ JS_BOOL JS_MaybeRunGC(JSRuntime *rt);
    CONFIG_NO_CALL_INLINING, always off. */
 void JS_SetCallInlining(JSRuntime *rt, JS_BOOL enable);
 JS_BOOL JS_GetCallInlining(JSRuntime *rt);
+/* Servo: native kernels (off by default, patch Q86). Functions compiled while
+   they are on that are known library code (@noble/hashes' SHA-256 block function,
+   with its helper calls inlined: call inlining on) are marked in their bytecode;
+   marked code runs native code instead when the switch is on as it runs and its
+   arguments are as expected. Code compiled with the switch off is never marked.
+   Checked against the bytecode once per function. The match stops, silently, when
+   the library, its bundler's or minifier's output or the inlined code changes */
+void JS_SetNativeKernels(JSRuntime *rt, JS_BOOL enable);
+JS_BOOL JS_GetNativeKernels(JSRuntime *rt);
+/* Servo: how many times a native kernel ran instead of the bytecode, for a
+   release test that the kernel still applies (patch Q86) */
+uint64_t JS_GetNativeKernelRuns(JSRuntime *rt);
 /* use 0 to disable maximum stack size check */
 void JS_SetMaxStackSize(JSRuntime *rt, size_t stack_size);
 /* should be called when changing thread to update the stack top value

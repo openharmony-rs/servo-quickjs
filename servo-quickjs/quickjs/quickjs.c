@@ -407,6 +407,15 @@ struct JSRuntime {
     struct list_head job_list; /* list of JSJobEntry.link */
     /* Servo: whether the compiler inlines calls to small functions (JS_SetCallInlining, Q85) */
     BOOL call_inlining;
+    /* Servo: whether known functions run native code (JS_SetNativeKernels); per kernel,
+       whether it is off or checking itself in this runtime (JSNativeKernelState) and how
+       many times a self-check failed without a result; the names it uses; how many times
+       a kernel ran instead of the bytecode (JS_GetNativeKernelRuns) (Q86) */
+    BOOL native_kernels;
+    uint8_t native_kernel_state[2];
+    uint8_t native_kernel_failed_checks[2];
+    JSAtom native_kernel_atoms[10];
+    uint64_t native_kernel_runs;
     /* Servo: host job queue */
     JSEnqueueJobHook *enqueue_job_hook;
     void *enqueue_job_opaque;
@@ -874,7 +883,8 @@ typedef struct JSFunctionBytecode {
     uint8_t is_toplevel : 1; /* Servo: the code of a script, module or eval (Q47) */
     uint8_t has_statement_positions : 1; /* Servo: in the runtime's table (Q49) */
     uint8_t is_inlinable : 1; /* Servo: while compiling, calls to it can be inlined (Q85) */
-    /* XXX: 6 bits available */
+    uint8_t native_kernel_checked : 1; /* Servo: its kernel gave what its code gives (Q86) */
+    /* XXX: 5 bits available */
     uint8_t *byte_code_buf; /* (self pointer) */
     int byte_code_len;
     JSAtom func_name;
@@ -2689,9 +2699,9 @@ JS_BOOL JS_GetCallInlining(JSRuntime *rt)
     return rt->call_inlining;
 }
 
-#ifndef CONFIG_NO_CALL_INLINING
 /* Servo: whether a debugger records statement positions, watches frames or native
-   calls, or has set breakpoints; then no call is inlined (Q85) */
+   calls, or has set breakpoints; then no call is inlined (Q85) and no native kernel
+   is chosen or runs (Q86) */
 static BOOL js_debugger_active(JSRuntime *rt)
 {
 #ifdef CONFIG_DEBUGGER
@@ -2701,7 +2711,24 @@ static BOOL js_debugger_active(JSRuntime *rt)
     return FALSE;
 #endif
 }
-#endif
+
+/* Servo (patch Q86) */
+void JS_SetNativeKernels(JSRuntime *rt, JS_BOOL enable)
+{
+    rt->native_kernels = enable;
+}
+
+/* Servo (patch Q86) */
+JS_BOOL JS_GetNativeKernels(JSRuntime *rt)
+{
+    return rt->native_kernels;
+}
+
+/* Servo (patch Q86) */
+uint64_t JS_GetNativeKernelRuns(JSRuntime *rt)
+{
+    return rt->native_kernel_runs;
+}
 
 #define malloc(s) malloc_is_forbidden(s)
 #define free(p) free_is_forbidden(p)
@@ -2971,6 +2998,8 @@ void JS_FreeRuntimeWithCallback(JSRuntime *rt, JSRuntimeShutdownCallback *callba
     js_free_rt(rt, rt->breakpoint_hash);
     js_free_rt(rt, rt->statement_positions);
 #endif
+    for(i = 0; i < countof(rt->native_kernel_atoms); i++) /* Servo (Q86) */
+        JS_FreeAtomRT(rt, rt->native_kernel_atoms[i]);
 
     /* free the classes */
     for(i = 0; i < rt->class_count; i++) {
@@ -19324,6 +19353,354 @@ static no_inline int js_call_char_code_at(JSContext *ctx, JSValue *sp)
     return 1;
 }
 
+/* Servo: native kernels (Q86). The match is made at compile time and the switch is checked
+   again at run time. When JS_SetNativeKernels() is on while a function is compiled, the
+   compiler starts it with OP_native_kernel if its bytecode is that of known library code
+   (js_kernel_fingerprints); the instruction is written and read with the bytecode. When it
+   runs while the switch is on, it runs native code that does what the bytecode would up to
+   the call that ends the function if everything it reads is as expected, and the bytecode
+   goes on with that call; otherwise the bytecode runs from the start. With the switch off
+   it does nothing. Code compiled with the switch off never gets a kernel. The first time a
+   kernel applies to a function, it is checked against the function's bytecode on the
+   inputs at hand; if they differ, the kernel is off for the runtime. */
+
+enum {
+    JS_NATIVE_KERNEL_SHA256_BLOCK = 1, /* @noble/hashes' SHA-256 process(view, offset) */
+};
+
+static JSValue js_dataview_getValue(JSContext *ctx, JSValueConst this_obj,
+                                    int argc, JSValueConst *argv, int class_id);
+
+typedef enum {
+    JS_NATIVE_KERNEL_READY,
+    JS_NATIVE_KERNEL_DISABLED,
+    JS_NATIVE_KERNEL_CHECKING,
+} JSNativeKernelState;
+
+/* a self-check that failed without a result (out of memory, the stack, an interrupt) is
+   tried again on a later call, this many times in all */
+#define JS_NATIVE_KERNEL_MAX_FAILED_CHECKS 4
+/* the native stack left below which the bytecode runs: more than its calls of getUint32 and
+   the self-check take, so that near the limit what the bytecode does is what happens */
+#define JS_NATIVE_KERNEL_STACK_MARGIN (16 * 1024)
+
+/* indexes of rt->native_kernel_atoms: A to H are 0 to 7 */
+#define NK_ATOM_SET 8
+#define NK_ATOM_GET_UINT32 9
+
+static const uint32_t sha256_k[64] = {
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+};
+
+#define SHA256_ROTR(x, n) (((x) >> (n)) | ((x) << (32 - (n))))
+
+/* the state 'st' plus its compression of the block whose words are w[0..15]; w[16..63]
+   receive the message schedule */
+static void sha256_compress(uint32_t st[8], uint32_t w[64])
+{
+    uint32_t a, b, c, d, e, f, g, h, t1, t2;
+    int i;
+
+    for (i = 16; i < 64; i++) {
+        uint32_t s0 = SHA256_ROTR(w[i - 15], 7) ^ SHA256_ROTR(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        uint32_t s1 = SHA256_ROTR(w[i - 2], 17) ^ SHA256_ROTR(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = s1 + w[i - 7] + s0 + w[i - 16];
+    }
+    a = st[0]; b = st[1]; c = st[2]; d = st[3];
+    e = st[4]; f = st[5]; g = st[6]; h = st[7];
+    for (i = 0; i < 64; i++) {
+        t1 = h + (SHA256_ROTR(e, 6) ^ SHA256_ROTR(e, 11) ^ SHA256_ROTR(e, 25)) +
+            ((e & f) ^ (~e & g)) + sha256_k[i] + w[i];
+        t2 = (SHA256_ROTR(a, 2) ^ SHA256_ROTR(a, 13) ^ SHA256_ROTR(a, 22)) +
+            ((a & b) ^ (a & c) ^ (b & c));
+        h = g; g = f; f = e; e = d + t1;
+        d = c; c = b; b = a; a = t1 + t2;
+    }
+    st[0] += a; st[1] += b; st[2] += c; st[3] += d;
+    st[4] += e; st[5] += f; st[6] += g; st[7] += h;
+}
+
+/* the value of the data property 'atom' of 'obj' or of its prototypes, without running
+   any code; JS_UNDEFINED if there is none, or if an accessor, a Proxy or an exotic
+   object is on the way */
+static JSValue js_kernel_get_data(JSObject *p, JSAtom atom)
+{
+    JSShapeProperty *prs;
+    JSProperty *pr;
+
+    for (; p; p = p->shape->proto) {
+        if (p->is_exotic || p->class_id == JS_CLASS_PROXY)
+            return JS_UNDEFINED;
+        prs = find_own_property(&pr, p, atom);
+        if (prs) {
+            if ((prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL)
+                return JS_UNDEFINED;
+            return pr->u.value;
+        }
+    }
+    return JS_UNDEFINED;
+}
+
+/* the Uint32Array of at least 64 elements in the closure variable 'idx' of 'func', or
+   NULL */
+static uint32_t *js_kernel_u32_array(JSObject *func, int idx)
+{
+    JSFunctionBytecode *b = func->u.func.function_bytecode;
+    JSVarRef *var_ref;
+    JSObject *p;
+
+    if (idx >= b->closure_var_count || !func->u.func.var_refs ||
+        !(var_ref = func->u.func.var_refs[idx]) ||
+        JS_VALUE_GET_TAG(*var_ref->pvalue) != JS_TAG_OBJECT)
+        return NULL;
+    p = JS_VALUE_GET_OBJ(*var_ref->pvalue);
+    if (p->class_id != JS_CLASS_UINT32_ARRAY || typed_array_is_oob(p) ||
+        p->u.array.count < 64)
+        return NULL;
+    return p->u.array.u.uint32_ptr;
+}
+
+/* whether the bytes [a, a + a_len) and [b, b + b_len) intersect, as those of views of the
+   same buffer or of the same shared memory can */
+static BOOL js_kernel_overlap(const void *a, size_t a_len, const void *b, size_t b_len)
+{
+    return (uintptr_t)a < (uintptr_t)b + b_len && (uintptr_t)b < (uintptr_t)a + a_len;
+}
+
+typedef struct JSKernelSha256 {
+    uint32_t st[8]; /* this.A to this.H */
+    uint32_t w[64]; /* the block's words, then the message schedule */
+    uint32_t *w_array; /* the function's SHA256_W */
+    JSValue set; /* this.set */
+} JSKernelSha256;
+
+/* whether process(view, offset) of 'func' on 'this_obj' reads what the kernel expects,
+   and then what it reads into 'k' */
+static BOOL js_kernel_sha256_inputs(JSContext *ctx, JSObject *func, uint32_t operand,
+                                    JSValueConst this_obj, JSValueConst *argv,
+                                    JSKernelSha256 *k)
+{
+    JSRuntime *rt = ctx->rt;
+    JSAtom *atoms = rt->native_kernel_atoms;
+    JSObject *p, *f;
+    JSTypedArray *ta;
+    JSArrayBuffer *abuf;
+    JSValue v;
+    uint32_t *k_array;
+    const uint8_t *data;
+    int i;
+    int64_t offset;
+
+    if (!atoms[NK_ATOM_GET_UINT32]) {
+        static const char names[] = "A\0B\0C\0D\0E\0F\0G\0H\0set\0getUint32";
+        const char *name = names;
+        for (i = 0; i < countof(rt->native_kernel_atoms); i++) {
+            atoms[i] = __JS_NewAtomInit(rt, name, strlen(name), JS_ATOM_TYPE_STRING);
+            if (atoms[i] == JS_ATOM_NULL) {
+                while (i-- > 0) {
+                    JS_FreeAtomRT(rt, atoms[i]);
+                    atoms[i] = JS_ATOM_NULL;
+                }
+                return FALSE;
+            }
+            name += strlen(name) + 1;
+        }
+    }
+    /* the view: a DataView whose getUint32 is the builtin, and the block in range */
+    if (JS_VALUE_GET_TAG(argv[0]) != JS_TAG_OBJECT || JS_VALUE_GET_TAG(argv[1]) != JS_TAG_INT)
+        return FALSE;
+    p = JS_VALUE_GET_OBJ(argv[0]);
+    offset = JS_VALUE_GET_INT(argv[1]);
+    if (p->class_id != JS_CLASS_DATAVIEW || offset < 0)
+        return FALSE;
+    v = js_kernel_get_data(p, atoms[NK_ATOM_GET_UINT32]);
+    if (JS_VALUE_GET_TAG(v) != JS_TAG_OBJECT)
+        return FALSE;
+    f = JS_VALUE_GET_OBJ(v);
+    if (f->class_id != JS_CLASS_C_FUNCTION ||
+        f->u.cfunc.c_function.generic_magic != js_dataview_getValue ||
+        f->u.cfunc.magic != JS_CLASS_UINT32_ARRAY)
+        return FALSE;
+    ta = p->u.typed_array;
+    abuf = ta->buffer->u.array_buffer;
+    if (abuf->detached || offset + 64 > ta->length ||
+        (int64_t)ta->offset + ta->length > abuf->byte_length)
+        return FALSE;
+    /* the receiver: an ordinary object with A to H as int data properties, and a set
+       data property holding a function, on it or a prototype */
+    if (JS_VALUE_GET_TAG(this_obj) != JS_TAG_OBJECT)
+        return FALSE;
+    p = JS_VALUE_GET_OBJ(this_obj);
+    if (p->class_id != JS_CLASS_OBJECT)
+        return FALSE;
+    for (i = 0; i < 8; i++) {
+        JSShapeProperty *prs;
+        JSProperty *pr;
+        prs = find_own_property(&pr, p, atoms[i]);
+        if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL ||
+            JS_VALUE_GET_TAG(pr->u.value) != JS_TAG_INT)
+            return FALSE;
+        k->st[i] = JS_VALUE_GET_INT(pr->u.value);
+    }
+    k->set = js_kernel_get_data(p, atoms[NK_ATOM_SET]);
+    if (!JS_IsFunction(ctx, k->set))
+        return FALSE;
+    /* the closure variables: SHA256_W, and SHA256_K with its constants */
+    k->w_array = js_kernel_u32_array(func, operand >> 4 & 63);
+    k_array = js_kernel_u32_array(func, operand >> 10 & 63);
+    if (!k->w_array || !k_array || memcmp(k_array, sha256_k, sizeof(sha256_k)))
+        return FALSE;
+    data = abuf->data + ta->offset + offset;
+    /* the bytecode reads the block and SHA256_K between its writes to SHA256_W */
+    if (js_kernel_overlap(k->w_array, sizeof(k->w), k_array, sizeof(sha256_k)) ||
+        js_kernel_overlap(k->w_array, sizeof(k->w), data, 64) ||
+        js_kernel_overlap(k_array, sizeof(sha256_k), data, 64))
+        return FALSE;
+    for (i = 0; i < 16; i++)
+        k->w[i] = (uint32_t)data[4 * i] << 24 | data[4 * i + 1] << 16 | data[4 * i + 2] << 8 |
+            data[4 * i + 3];
+    return TRUE;
+}
+
+/* set() of the receivers of the self-check: this.A = A | 0, and so on */
+static JSValue js_kernel_check_set(JSContext *ctx, JSValueConst this_val,
+                                   int argc, JSValueConst *argv)
+{
+    int i, v;
+
+    for (i = 0; i < 8 && i < argc; i++) {
+        if (JS_ToInt32(ctx, &v, argv[i]) ||
+            JS_SetProperty(ctx, this_val, ctx->rt->native_kernel_atoms[i], JS_NewInt32(ctx, v)) < 0)
+            return JS_EXCEPTION;
+    }
+    return JS_UNDEFINED;
+}
+
+/* the bytecode of 'func', run on two receivers of its own, against the kernel on the block
+   of 'argv': 1 if they agree, 0 if not, -1 with an exception pending */
+static int js_kernel_sha256_check(JSContext *ctx, JSObject *func, uint32_t operand,
+                                  JSValueConst *argv)
+{
+    static const uint32_t iv[8] = {
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    };
+    JSAtom *atoms = ctx->rt->native_kernel_atoms;
+    JSKernelSha256 k;
+    JSValue recv, ret;
+    uint32_t *w_array;
+    BOOL ok;
+    int t, i;
+
+    for (t = 0; t < 2; t++) {
+        recv = JS_NewObject(ctx);
+        if (JS_IsException(recv))
+            return -1;
+        for (i = 0; i < 8; i++) {
+            k.st[i] = t ? iv[i] ^ (0x9e3779b9 * (i + 1)) : iv[i];
+            if (JS_DefinePropertyValue(ctx, recv, atoms[i], JS_NewInt32(ctx, k.st[i]),
+                                       JS_PROP_C_W_E) < 0)
+                goto fail;
+        }
+        if (JS_DefinePropertyValue(ctx, recv, atoms[NK_ATOM_SET],
+                                   JS_NewCFunction(ctx, js_kernel_check_set, "set", 8),
+                                   JS_PROP_C_W_E) < 0)
+            goto fail;
+        ok = js_kernel_sha256_inputs(ctx, func, operand, recv, argv, &k);
+        if (ok) {
+            ret = JS_Call(ctx, JS_MKPTR(JS_TAG_OBJECT, func), recv, 2, argv);
+            if (JS_IsException(ret))
+                goto fail;
+            JS_FreeValue(ctx, ret);
+            sha256_compress(k.st, k.w);
+            for (i = 0; i < 8 && ok; i++) {
+                JSShapeProperty *prs;
+                JSProperty *pr;
+                prs = find_own_property(&pr, JS_VALUE_GET_OBJ(recv), atoms[i]);
+                ok = prs && JS_VALUE_GET_TAG(pr->u.value) == JS_TAG_INT &&
+                    (uint32_t)JS_VALUE_GET_INT(pr->u.value) == k.st[i];
+            }
+            /* SHA256_W looked up again: what was read before the call may be gone */
+            w_array = js_kernel_u32_array(func, operand >> 4 & 63);
+            ok = ok && w_array && !memcmp(w_array, k.w, sizeof(k.w));
+        }
+        JS_FreeValue(ctx, recv);
+        if (!ok)
+            return 0;
+    }
+    return 1;
+ fail:
+    JS_FreeValue(ctx, recv);
+    return -1;
+}
+
+/* OP_native_kernel, the first instruction of 'func': if the kernel did what the bytecode
+   does before its call this.set(A, ..., H), the offset of that call, with 'this', this.set
+   and A to H pushed at 'sp' as the call expects them; 0 if the bytecode must run from the
+   start; -1 on exception */
+static no_inline int js_native_kernel(JSContext *ctx, JSValueConst func_obj,
+                                      uint32_t operand, JSValueConst this_obj,
+                                      JSValueConst *argv, JSValue *sp)
+{
+    JSRuntime *rt = ctx->rt;
+    JSObject *func = JS_VALUE_GET_OBJ(func_obj);
+    JSFunctionBytecode *b = func->u.func.function_bytecode;
+    uint8_t *state = &rt->native_kernel_state[1];
+    uint32_t call = operand >> 16;
+    JSKernelSha256 k;
+    int i, check;
+
+    if ((operand & 15) != JS_NATIVE_KERNEL_SHA256_BLOCK || !rt->native_kernels ||
+        *state == JS_NATIVE_KERNEL_DISABLED || *state == JS_NATIVE_KERNEL_CHECKING ||
+        js_debugger_active(rt))
+        return 0;
+    /* what runs after the kernel: the call with the 10 values pushed, and the return */
+    if (call + 4 > b->byte_code_len || b->byte_code_buf[call] != OP_call_method ||
+        get_u16(b->byte_code_buf + call + 1) != 8 ||
+        b->byte_code_buf[call + 3] != OP_return_undef || b->stack_size < 10)
+        return 0;
+    if (js_check_stack_overflow(rt, JS_NATIVE_KERNEL_STACK_MARGIN))
+        return 0;
+    if (!js_kernel_sha256_inputs(ctx, func, operand, this_obj, argv, &k))
+        return 0;
+    if (!b->native_kernel_checked) {
+        *state = JS_NATIVE_KERNEL_CHECKING;
+        check = js_kernel_sha256_check(ctx, func, operand, argv);
+        if (check < 0) {
+            /* checked again later, unless it failed too often; a termination goes on, any
+               other exception is dropped for the bytecode to run */
+            *state = ++rt->native_kernel_failed_checks[1] < JS_NATIVE_KERNEL_MAX_FAILED_CHECKS ?
+                JS_NATIVE_KERNEL_READY : JS_NATIVE_KERNEL_DISABLED;
+            if (js_is_terminating(ctx))
+                return -1;
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            return 0;
+        }
+        *state = check ? JS_NATIVE_KERNEL_READY : JS_NATIVE_KERNEL_DISABLED;
+        b->native_kernel_checked = check;
+        /* the check ran the bytecode, which polls for interrupts: the switch, a debugger
+           and what the kernel reads may have changed */
+        if (!check || !rt->native_kernels || js_debugger_active(rt) ||
+            !js_kernel_sha256_inputs(ctx, func, operand, this_obj, argv, &k))
+            return 0;
+    }
+    sha256_compress(k.st, k.w);
+    memcpy(k.w_array, k.w, sizeof(k.w));
+    rt->native_kernel_runs++;
+    sp[0] = JS_DupValue(ctx, this_obj);
+    sp[1] = JS_DupValue(ctx, k.set);
+    for (i = 0; i < 8; i++)
+        sp[2 + i] = JS_NewInt32(ctx, k.st[i]);
+    return call;
+}
+
 #ifdef OPCODE_ASM_LABEL
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-label"
@@ -19879,6 +20256,23 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 JS_FreeValue(ctx, call_argv[i]);
             sp -= call_argc + 2;
             *sp++ = ret_val;
+            BREAK;
+        CASE(OP_native_kernel): /* Servo (Q86) */
+            {
+                int ret = 0;
+                sf->cur_pc = pc;
+                /* only as the first instruction, where the stack is empty */
+                if (pc == b->byte_code_buf + 1)
+                    ret = js_native_kernel(ctx, sf->cur_func, get_u32(pc), this_obj, arg_buf, sp);
+                pc += 4;
+                if (ret > 0) {
+                    /* on with the call that ends the function, its operands pushed */
+                    sp += 10;
+                    pc = b->byte_code_buf + ret;
+                } else if (ret < 0) {
+                    goto exception;
+                }
+            }
             BREAK;
         CASE(OP_array_from):
             call_argc = get_u16(pc);
@@ -23983,6 +24377,7 @@ typedef struct JSFunctionDef {
     int inline_decl_count;
     int inline_decl_size;
     JSInlineState *inline_state;
+    uint32_t native_kernel; /* Servo: the operand of OP_native_kernel, or 0 (Q86) */
 } JSFunctionDef;
 
 typedef struct JSToken {
@@ -38435,6 +38830,155 @@ static void note_const_function(JSParseState *s, JSAtom name, int pos)
 
 #endif /* CONFIG_NO_CALL_INLINING */
 
+#define FP_CLOSURES 8 /* closure variables whose numbers js_code_fingerprint() gives */
+
+/* Servo: the fingerprints of the code (after resolve_variables()) of the functions that
+   have a native kernel, from js_code_fingerprint(), with their numbers of variables and
+   closure variables, which are checked first, and the order in which the closure
+   variables the kernel reads come first in that code (Q86) */
+static const struct {
+    uint64_t fingerprint;
+    uint16_t var_count;
+    uint16_t closure_var_count;
+    uint8_t kernel;
+    uint8_t closure[2];
+} js_kernel_fingerprints[] = {
+    /* @noble/hashes 1.7.1 to 2.4.0 (the same process() of SHA-256's class, and rotr, Chi
+       and Maj as function declarations), its helpers and constants in the same function
+       scope, as written and minified, with the calls of the helpers inlined (Q85): their
+       code is then part of the fingerprint, and process() calls nothing but getUint32
+       before this.set(). SHA256_W comes first, then SHA256_K. */
+    { 0x2203070d324fcbb2, 23, 5, JS_NATIVE_KERNEL_SHA256_BLOCK, { 0, 1 } },
+    { 0x66497f23d7a2efdf, 22, 5, JS_NATIVE_KERNEL_SHA256_BLOCK, { 0, 1 } },
+};
+
+static uint64_t fp_mix(uint64_t h, uint32_t v)
+{
+    int i;
+
+    for (i = 0; i < 4; i++) {
+        h ^= v & 0xff;
+        h *= 0x100000001b3;
+        v >>= 8;
+    }
+    return h;
+}
+
+/* index 'i' of 'map', which numbers its elements in the order they come first */
+static int fp_number(int *map, int len, int *count, int i)
+{
+    if (i < 0 || i >= len)
+        return -1;
+    if (map[i] < 0)
+        map[i] = (*count)++;
+    return map[i];
+}
+
+/* Servo: a hash of the code of 's' after resolve_variables() that does not depend on
+   names, nor on how variables, closure variables and labels are numbered: opcodes, int
+   operands and constants, property names, and variables, closure variables and labels
+   numbered in the order they come first. The closure variables that come first go to
+   'closure', in that order (Q86). */
+static uint64_t js_code_fingerprint(JSContext *ctx, JSFunctionDef *s, int closure[FP_CLOSURES])
+{
+    const uint8_t *bc = s->byte_code.buf;
+    int pos, len, op, i, n_loc = 0, n_ref = 0, n_label = 0, *map;
+    uint64_t h = 0xcbf29ce484222325;
+    const JSOpCode *oi;
+    char buf[ATOM_GET_STR_BUF_SIZE];
+    const char *str;
+    JSValue val;
+
+    /* without an exception if it fails: nothing is matched then */
+    map = js_malloc_rt(ctx->rt, sizeof(int) * (s->var_count + s->closure_var_count +
+                                               s->label_count + 1));
+    if (!map)
+        return 0;
+    memset(map, 0xff, sizeof(int) * (s->var_count + s->closure_var_count + s->label_count + 1));
+    for (i = 0; i < FP_CLOSURES; i++)
+        closure[i] = -1;
+    for (pos = 0; pos < s->byte_code.size; pos += len) {
+        op = bc[pos];
+        oi = &opcode_info[op];
+        len = oi->size;
+        if (op == OP_line_num)
+            continue;
+#ifdef CONFIG_DEBUGGER
+        h = fp_mix(h, op > OP_breakpoint ? op - 1 : op); /* the numbers without it */
+#else
+        h = fp_mix(h, op);
+#endif
+        switch (oi->fmt) {
+        case OP_FMT_loc:
+            h = fp_mix(h, fp_number(map, s->var_count, &n_loc, get_u16(bc + pos + 1)));
+            break;
+        case OP_FMT_var_ref:
+            i = fp_number(map + s->var_count, s->closure_var_count, &n_ref, get_u16(bc + pos + 1));
+            h = fp_mix(h, i);
+            if (i >= 0 && i < FP_CLOSURES)
+                closure[i] = get_u16(bc + pos + 1);
+            break;
+        case OP_FMT_label:
+        case OP_FMT_label_u16:
+            h = fp_mix(h, fp_number(map + s->var_count + s->closure_var_count, s->label_count,
+                                    &n_label, get_u32(bc + pos + 1)));
+            if (oi->fmt == OP_FMT_label_u16)
+                h = fp_mix(h, get_u16(bc + pos + 5));
+            break;
+        case OP_FMT_atom:
+        case OP_FMT_atom_u8:
+        case OP_FMT_atom_u16:
+        case OP_FMT_atom_label_u8:
+        case OP_FMT_atom_label_u16:
+            for (str = JS_AtomGetStr(ctx, buf, sizeof(buf), get_u32(bc + pos + 1)); *str; str++)
+                h = fp_mix(h, (uint8_t)*str);
+            h = fp_mix(h, len);
+            break;
+        case OP_FMT_const:
+            val = s->cpool[get_u32(bc + pos + 1)];
+            h = fp_mix(h, JS_VALUE_GET_NORM_TAG(val));
+            if (JS_VALUE_GET_TAG(val) == JS_TAG_INT)
+                h = fp_mix(h, JS_VALUE_GET_INT(val));
+            break;
+        default:
+            for (i = 1; i < len; i++)
+                h = fp_mix(h, bc[pos + i]);
+            break;
+        }
+    }
+    js_free_rt(ctx->rt, map);
+    return h;
+}
+
+/* Servo: the operand of OP_native_kernel for 's', or 0: the kernel (bits 0 to 3) and the
+   closure variables it reads (bits 4 to 9 and 10 to 15); resolve_labels() adds the offset at
+   which the bytecode goes on after the kernel (bits 16 to 31) (Q86) */
+static uint32_t js_find_native_kernel(JSContext *ctx, JSFunctionDef *s)
+{
+    uint64_t h = 0;
+    int closure[FP_CLOSURES], i, a, b, done = FALSE;
+
+    if (s->arg_count != 2 || s->func_kind != JS_FUNC_NORMAL ||
+        s->byte_code.size < 512 || s->byte_code.size > 8192)
+        return 0;
+    for (i = 0; i < countof(js_kernel_fingerprints); i++) {
+        if (js_kernel_fingerprints[i].var_count != s->var_count ||
+            js_kernel_fingerprints[i].closure_var_count != s->closure_var_count)
+            continue;
+        if (!done) {
+            h = js_code_fingerprint(ctx, s, closure);
+            done = TRUE;
+        }
+        if (js_kernel_fingerprints[i].fingerprint != h)
+            continue;
+        a = closure[js_kernel_fingerprints[i].closure[0]];
+        b = closure[js_kernel_fingerprints[i].closure[1]];
+        if (a >= 0 && b >= 0 && a < 64 && b < 64)
+            return js_kernel_fingerprints[i].kernel | a << 4 | b << 10;
+    }
+    return 0;
+}
+
 /* convert global variable accesses to local variables or closure
    variables when necessary */
 static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
@@ -39108,6 +39652,10 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
         s->line_number_last_pc = 0;
     }
 
+    if (s->native_kernel) { /* Servo (Q86) */
+        dbuf_putc(&bc_out, OP_native_kernel);
+        dbuf_put_u32(&bc_out, s->native_kernel);
+    }
     /* initialize the 'home_object' variable if needed */
     if (s->home_object_var_idx >= 0) {
         dbuf_putc(&bc_out, OP_special_object);
@@ -39988,6 +40536,15 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
 #endif
     js_free(ctx, s->label_slots);
     s->label_slots = NULL;
+    if (s->native_kernel && !dbuf_error(&bc_out)) {
+        /* Servo (Q86): after the kernel, the bytecode goes on at the call that ends the
+           function, this.set(...); without one the kernel never runs */
+        int call = bc_out.size - 4;
+        put_u32(bc_out.buf + 1, call > 0 && call <= 0xffff &&
+                bc_out.buf[call] == OP_call_method && get_u16(bc_out.buf + call + 1) == 8 &&
+                bc_out.buf[call + 3] == OP_return_undef ?
+                s->native_kernel | (uint32_t)call << 16 : 0);
+    }
     /* XXX: should delay until copying to runtime bytecode function */
     compute_pc2line_info(s);
     js_free(ctx, s->line_number_slots);
@@ -40455,6 +41012,9 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
 
     if (resolve_variables(ctx, fd))
         goto fail;
+
+    if (ctx->rt->native_kernels && !js_debugger_active(ctx->rt)) /* Servo (Q86) */
+        fd->native_kernel = js_find_native_kernel(ctx, fd);
 
 #if defined(DUMP_BYTECODE) && (DUMP_BYTECODE & 2)
     if (!fd->strip_debug) {
@@ -42100,9 +42660,9 @@ typedef enum BCTagEnum {
 } BCTagEnum;
 
 #ifdef CONFIG_DEBUGGER
-#define BC_VERSION 14 /* Servo: OP_breakpoint renumbered the opcodes after it (Q45), fused case tests (Q75), charCodeAt calls (Q79), source ranges (Q81) */
+#define BC_VERSION 16 /* Servo: OP_breakpoint renumbered the opcodes after it (Q45), fused case tests (Q75), charCodeAt calls (Q79), source ranges (Q81), native kernels (Q86) */
 #else
-#define BC_VERSION 13 /* Servo: fused case tests (Q75), charCodeAt calls (Q79), source ranges (Q81); 7 and 8 were taken by builds with inline caches */
+#define BC_VERSION 15 /* Servo: fused case tests (Q75), charCodeAt calls (Q79), source ranges (Q81), native kernels (Q86); 7 and 8 were taken by builds with inline caches */
 #endif
 
 typedef struct BCWriterState {
@@ -67965,6 +68525,7 @@ static BOOL js_opcode_is_effectful(int op)
     case OP_yield_star:
     case OP_async_yield_star:
     case OP_await:
+    case OP_native_kernel: /* Servo: writes SHA256_W, as put_array_el would (Q86) */
 #if SHORT_OPCODES
     case OP_put_var_ref0:
     case OP_put_var_ref1:

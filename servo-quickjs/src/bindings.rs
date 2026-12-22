@@ -226,6 +226,15 @@ unsafe extern "C" {
     pub fn JS_GetCallInlining(rt: *mut JSRuntime) -> ::std::os::raw::c_int;
 }
 unsafe extern "C" {
+    pub fn JS_SetNativeKernels(rt: *mut JSRuntime, enable: ::std::os::raw::c_int);
+}
+unsafe extern "C" {
+    pub fn JS_GetNativeKernels(rt: *mut JSRuntime) -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
+    pub fn JS_GetNativeKernelRuns(rt: *mut JSRuntime) -> u64;
+}
+unsafe extern "C" {
     pub fn JS_SetMaxStackSize(rt: *mut JSRuntime, stack_size: usize);
 }
 unsafe extern "C" {
