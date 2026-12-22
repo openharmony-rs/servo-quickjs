@@ -35,6 +35,16 @@ test-rope-stress *args:
 test-wide *args:
     CARGO_TARGET_DIR={{target}}/wide cargo test -p mozjs --features wide-jsvalue {{args}} -- {{by_design}}
 
+# Run the tests of the QuickJS crate itself (`servo-quickjs/tests`), with the debugger and without it, then
+# with a rope for every concatenation, with the 16-byte JSValue, and with `dump-leaks`, which fails when a
+# runtime is freed with objects left, in separate target dirs.
+test-quickjs *args:
+    CARGO_TARGET_DIR={{target}} cargo test -p servo-quickjs --features debugger {{args}}
+    CARGO_TARGET_DIR={{target}}/no-debugger cargo test -p servo-quickjs {{args}}
+    CARGO_TARGET_DIR={{target}}/rope-stress cargo test -p servo-quickjs --features debugger,rope-stress {{args}}
+    CARGO_TARGET_DIR={{target}}/wide cargo test -p servo-quickjs --features debugger,wide-jsvalue {{args}}
+    CARGO_TARGET_DIR={{target}}/dump-leaks cargo test -p servo-quickjs --features debugger,dump-leaks {{args}}
+
 # Run the tests with autorelease pool statistics (`engine/pool_stats.rs`), in a separate target dir.
 test-pool-stats *args:
     QJS_POOL_STATS=1 CARGO_TARGET_DIR={{target}}/pool-stats cargo test -p mozjs {{args}} -- {{by_design}}
@@ -42,6 +52,14 @@ test-pool-stats *args:
 # Run the tests under ASan, LSan and UBSan, QuickJS's C code included; `tools/lsan.supp` lists the leaks that are by design.
 test-asan *args:
     CC={{clang}} CFLAGS="-fsanitize=address,undefined {{ubsan}}" RUSTFLAGS="-Zsanitizer=address -C force-frame-pointers=yes" LSAN_OPTIONS=suppressions={{justfile_directory()}}/tools/lsan.supp CARGO_TARGET_DIR={{target}}/asan cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu -p mozjs {{args}} -- {{by_design}}
+
+# Run the tests of the QuickJS crate itself under ASan, LSan and UBSan, with the debugger, then also with a
+# rope for every concatenation, with the 16-byte JSValue and with `dump-leaks`.
+test-quickjs-asan *args:
+    CC={{clang}} CFLAGS="-fsanitize=address,undefined {{ubsan}}" RUSTFLAGS="-Zsanitizer=address -C force-frame-pointers=yes" LSAN_OPTIONS=suppressions={{justfile_directory()}}/tools/lsan.supp CARGO_TARGET_DIR={{target}}/asan cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu -p servo-quickjs --features debugger {{args}}
+    CC={{clang}} CFLAGS="-fsanitize=address,undefined {{ubsan}}" RUSTFLAGS="-Zsanitizer=address -C force-frame-pointers=yes" LSAN_OPTIONS=suppressions={{justfile_directory()}}/tools/lsan.supp CARGO_TARGET_DIR={{target}}/asan cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu -p servo-quickjs --features debugger,rope-stress {{args}}
+    CC={{clang}} CFLAGS="-fsanitize=address,undefined {{ubsan}}" RUSTFLAGS="-Zsanitizer=address -C force-frame-pointers=yes" LSAN_OPTIONS=suppressions={{justfile_directory()}}/tools/lsan.supp CARGO_TARGET_DIR={{target}}/asan cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu -p servo-quickjs --features debugger,wide-jsvalue {{args}}
+    CC={{clang}} CFLAGS="-fsanitize=address,undefined {{ubsan}}" RUSTFLAGS="-Zsanitizer=address -C force-frame-pointers=yes" LSAN_OPTIONS=suppressions={{justfile_directory()}}/tools/lsan.supp CARGO_TARGET_DIR={{target}}/asan cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu -p servo-quickjs --features debugger,dump-leaks {{args}}
 
 # The test262 commit that bellard's Makefile pins (TEST262_COMMIT), which tests/test262.patch applies to.
 test262_commit := "7ab7fafa0003f73fc85c1b95d88094d33f7eb8bd"
