@@ -2,10 +2,12 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! QuickJS shim: the compiler's switches of a runtime (call inlining, patch Q85) also hold for
-//! code compiled for it in a runtime of its own: a script compiled outside a realm, a module, a
-//! frontend context created on the runtime's thread. A frontend context created on a thread
-//! without a runtime takes those a new runtime starts with (`QJS_CALL_INLINING`).
+//! QuickJS shim: the compiler's switches of a runtime (call inlining, patch Q85; native kernels,
+//! patch Q86) also hold for code compiled for it in a runtime of its own: a script compiled outside
+//! a realm, a module, a frontend context created on the runtime's thread. A frontend context
+//! created on a thread without a runtime takes those a new runtime starts with
+//! (`QJS_CALL_INLINING`, `QJS_NATIVE_KERNELS`). A native kernel is chosen when the code is compiled
+//! and runs only while the switch is on.
 
 use std::mem::MaybeUninit;
 use std::process::Command;
@@ -29,8 +31,8 @@ use mozjs::rust::{
     OwningCompileOptionsWrapper, RealmOptions, Runtime, Stencil, SIMPLE_GLOBAL_CLASS,
 };
 
-/// Sets `inlined` to whether the call of `mix` was inlined: its frame is missing from the stack.
-const SOURCE: &str = "globalThis.inlined = (function () {
+/// Sets `result` to whether the call of `mix` was inlined: its frame is missing from the stack.
+const INLINING: &str = "globalThis.result = (function () {
   'use strict';
   function mix(a, b) {
     return a + b;
@@ -43,6 +45,10 @@ const SOURCE: &str = "globalThis.inlined = (function () {
   return 'no exception';
 })();";
 
+/// The SHA-256 of servo-quickjs's kernel test, whose value is `|<results>` here (the results the
+/// same with the kernel or without).
+const KERNEL: &str = include_str!("../../servo-quickjs/tests/native_kernels.js");
+
 #[derive(Clone, Copy, Debug)]
 enum Path {
     /// `CompileGlobalScriptToStencil` in a realm: compiled in the runtime itself.
@@ -53,6 +59,19 @@ enum Path {
     Module,
     /// `CompileGlobalScriptToStencil_C` with a frontend context created on the runtime's thread.
     FrontendContext,
+}
+
+const PATHS: [Path; 4] = [
+    Path::ScriptInRealm,
+    Path::ScriptOutsideRealm,
+    Path::Module,
+    Path::FrontendContext,
+];
+
+#[derive(Clone, Copy)]
+struct Switches {
+    inlining: bool,
+    kernels: bool,
 }
 
 fn engine() -> JSEngineHandle {
@@ -78,9 +97,14 @@ fn instantiate_options(options: &CompileOptionsWrapper) -> InstantiateOptions {
     }
 }
 
-unsafe fn compile(cx: &mut JSContext, path: Path) -> Stencil {
+unsafe fn set(cx: &mut JSContext, switches: Switches) {
+    mozjs::quickjs::set_call_inlining(cx.raw_cx(), switches.inlining);
+    mozjs::quickjs::set_native_kernels(cx.raw_cx(), switches.kernels);
+}
+
+unsafe fn compile(cx: &mut JSContext, path: Path, source: &str) -> Stencil {
     let options = CompileOptionsWrapper::new(cx, c"switches.js".to_owned(), 1);
-    let mut text = transform_str_to_source_text(SOURCE);
+    let mut text = transform_str_to_source_text(source);
     let raw = match path {
         Path::ScriptInRealm | Path::ScriptOutsideRealm => {
             CompileGlobalScriptToStencil(cx, options.ptr, &mut text)
@@ -98,7 +122,7 @@ unsafe fn compile(cx: &mut JSContext, path: Path) -> Stencil {
     stencil
 }
 
-/// Runs the stencil in the current realm and returns `globalThis.inlined`.
+/// Runs the stencil in the current realm and returns `String(globalThis.result)`.
 unsafe fn run(cx: &mut JSContext, stencil: &Stencil, path: Path) -> String {
     let options = CompileOptionsWrapper::new(cx, c"switches.js".to_owned(), 1);
     let instantiate = instantiate_options(&options);
@@ -120,7 +144,7 @@ unsafe fn run(cx: &mut JSContext, stencil: &Stencil, path: Path) -> String {
     evaluate_script(
         cx,
         global.handle(),
-        "String(globalThis.inlined)",
+        "String(globalThis.result)",
         rval.handle_mut(),
         check,
     )
@@ -128,14 +152,19 @@ unsafe fn run(cx: &mut JSContext, stencil: &Stencil, path: Path) -> String {
     mozjs::conversions::jsstr_to_string(cx, ptr::NonNull::new(rval.get().to_string()).unwrap())
 }
 
-/// Compiles `SOURCE` along `path` in a runtime whose inlining is `inlining`, runs it, and returns
-/// whether the call was inlined.
-fn inlined(inlining: bool, path: Path) -> String {
+/// Compiles `source` along `path` in a new runtime with the switches `compiled`, runs it with the
+/// switches `running`, and returns `globalThis.result` and how many times a kernel ran.
+fn compile_and_run(
+    path: Path,
+    source: &str,
+    compiled: Switches,
+    running: Switches,
+) -> (String, u64) {
     let mut runtime = Runtime::new(engine());
     let cx = runtime.cx();
     unsafe {
-        mozjs::quickjs::set_call_inlining(cx.raw_cx(), inlining);
-        let outside = matches!(path, Path::ScriptOutsideRealm).then(|| compile(cx, path));
+        set(cx, compiled);
+        let outside = matches!(path, Path::ScriptOutsideRealm).then(|| compile(cx, path, source));
         rooted!(&in(cx) let global = JS_NewGlobalObject(
             cx,
             &SIMPLE_GLOBAL_CLASS,
@@ -147,24 +176,52 @@ fn inlined(inlining: bool, path: Path) -> String {
         let cx = &mut *realm;
         let stencil = match outside {
             Some(stencil) => stencil,
-            None => compile(cx, path),
+            None => compile(cx, path, source),
         };
-        run(cx, &stencil, path)
+        set(cx, running);
+        let result = run(cx, &stencil, path);
+        (result, mozjs::quickjs::native_kernel_runs(cx.raw_cx()))
     }
 }
 
-/// Compiles `SOURCE` with a frontend context created and used on a thread without a runtime, runs
-/// it, and returns whether the call was inlined.
-fn inlined_without_runtime() -> String {
+fn kernel_source() -> String {
+    format!("globalThis.result = {KERNEL}")
+}
+
+/// The results of the kernel test, which are the same with the kernel or without.
+fn kernel_results(result: &str) -> &str {
+    result
+        .strip_prefix('|')
+        .unwrap_or_else(|| panic!("{}", &result[..result.len().min(200)]))
+}
+
+/// The results of the kernel test compiled and run in a realm with the kernels off.
+fn kernel_base() -> &'static str {
+    static BASE: OnceLock<String> = OnceLock::new();
+    BASE.get_or_init(|| {
+        let off = Switches {
+            inlining: true,
+            kernels: false,
+        };
+        let (result, _) = compile_and_run(Path::ScriptInRealm, &kernel_source(), off, off);
+        kernel_results(&result).to_owned()
+    })
+}
+
+/// Compiles `source` with a frontend context created and used on a thread without a runtime, runs
+/// it in a new runtime with the switches `running`, and returns `globalThis.result` and how many
+/// times a kernel ran.
+fn compile_and_run_without_runtime(source: &str, running: Switches) -> (String, u64) {
     let mut runtime = Runtime::new(engine());
     let cx = runtime.cx();
     unsafe {
-        mozjs::quickjs::set_call_inlining(cx.raw_cx(), true);
+        set(cx, running);
         let options = CompileOptionsWrapper::new(cx, c"switches.js".to_owned(), 1);
         let owning = OwningCompileOptionsWrapper::new_for_fc(&FrontendContext::new(), options.ptr);
+        let source = source.to_owned();
         let stencil = std::thread::spawn(move || {
             let fc = FrontendContext::new();
-            let mut text = transform_str_to_source_text(SOURCE);
+            let mut text = transform_str_to_source_text(&source);
             let mut stencil = MaybeUninit::uninit();
             CompileGlobalScriptToStencil_C(
                 *fc,
@@ -186,24 +243,37 @@ fn inlined_without_runtime() -> String {
         ));
         let mut realm = AutoRealm::new_from_handle(cx, global.handle());
         let cx = &mut *realm;
-        run(cx, &stencil, Path::FrontendContext)
+        let result = run(cx, &stencil, Path::FrontendContext);
+        (result, mozjs::quickjs::native_kernel_runs(cx.raw_cx()))
     }
 }
 
-/// On a thread without a runtime, a frontend context compiles as a new runtime would: with
-/// inlining on, or off with `QJS_CALL_INLINING=0`, whatever the runtime that runs the code does.
-#[test]
-fn frontend_context_without_runtime_takes_a_new_runtimes_switch() {
-    let on = std::env::var_os("QJS_CALL_INLINING").is_none_or(|v| v != "0");
-    assert_eq!(inlined_without_runtime(), on.to_string());
+/// Whether the call of `mix` was inlined, compiled on a thread without a runtime and run with
+/// inlining on.
+fn inlined_without_runtime() -> String {
+    let running = Switches {
+        inlining: true,
+        kernels: false,
+    };
+    compile_and_run_without_runtime(INLINING, running).0
+}
+
+/// Whether the kernel ran, compiled on a thread without a runtime and run with the kernels on.
+fn kernel_without_runtime() -> bool {
+    let running = Switches {
+        inlining: true,
+        kernels: true,
+    };
+    let (result, runs) = compile_and_run_without_runtime(&kernel_source(), running);
+    assert_eq!(kernel_results(&result), kernel_base());
+    runs > 0
+}
+
+/// Runs the ignored test `name` in a child process with `var` set to `value`.
+fn run_child(name: &str, var: &str, value: &str) {
     let output = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "frontend_context_without_runtime_child",
-            "--ignored",
-            "--nocapture",
-        ])
-        .env("QJS_CALL_INLINING", "0")
+        .args(["--exact", name, "--ignored", "--nocapture"])
+        .env(var, value)
         .output()
         .unwrap();
     assert!(
@@ -214,21 +284,113 @@ fn frontend_context_without_runtime_takes_a_new_runtimes_switch() {
     );
 }
 
+/// On a thread without a runtime, a frontend context compiles as a new runtime would: with
+/// inlining on, or off with `QJS_CALL_INLINING=0`, whatever the runtime that runs the code does.
 #[test]
-#[ignore = "run by frontend_context_without_runtime_takes_a_new_runtimes_switch with QJS_CALL_INLINING=0"]
-fn frontend_context_without_runtime_child() {
+fn frontend_context_without_runtime_takes_a_new_runtimes_call_inlining_switch() {
+    let on = std::env::var_os("QJS_CALL_INLINING").is_none_or(|v| v != "0");
+    assert_eq!(inlined_without_runtime(), on.to_string());
+    run_child(
+        "frontend_context_without_runtime_call_inlining_child",
+        "QJS_CALL_INLINING",
+        "0",
+    );
+}
+
+#[test]
+#[ignore = "run by frontend_context_without_runtime_takes_a_new_runtimes_call_inlining_switch with QJS_CALL_INLINING=0"]
+fn frontend_context_without_runtime_call_inlining_child() {
     assert_eq!(inlined_without_runtime(), "false");
+}
+
+/// On a thread without a runtime, a frontend context compiles as a new runtime would: with the
+/// native kernels off, or on with `QJS_NATIVE_KERNELS=1`, whatever the runtime that runs the code
+/// does.
+#[test]
+fn frontend_context_without_runtime_takes_a_new_runtimes_native_kernels_switch() {
+    let on = std::env::var_os("QJS_NATIVE_KERNELS").is_some_and(|v| v == "1");
+    assert_eq!(kernel_without_runtime(), on);
+    run_child(
+        "frontend_context_without_runtime_native_kernels_child",
+        "QJS_NATIVE_KERNELS",
+        "1",
+    );
+}
+
+#[test]
+#[ignore = "run by frontend_context_without_runtime_takes_a_new_runtimes_native_kernels_switch with QJS_NATIVE_KERNELS=1"]
+fn frontend_context_without_runtime_native_kernels_child() {
+    assert!(kernel_without_runtime());
 }
 
 #[test]
 fn compiles_in_runtimes_of_their_own_take_the_call_inlining_switch() {
-    for path in [
-        Path::ScriptInRealm,
-        Path::ScriptOutsideRealm,
-        Path::Module,
-        Path::FrontendContext,
-    ] {
-        assert_eq!(inlined(true, path), "true", "{path:?}, inlining on");
-        assert_eq!(inlined(false, path), "false", "{path:?}, inlining off");
+    for path in PATHS {
+        for inlining in [true, false] {
+            let switches = Switches {
+                inlining,
+                kernels: false,
+            };
+            let (inlined, _) = compile_and_run(path, INLINING, switches, switches);
+            assert_eq!(
+                inlined,
+                inlining.to_string(),
+                "{path:?}, inlining {inlining}"
+            );
+        }
+    }
+}
+
+#[test]
+fn compiles_in_runtimes_of_their_own_take_the_native_kernels_switch() {
+    let source = kernel_source();
+    for path in PATHS {
+        for kernels in [true, false] {
+            let switches = Switches {
+                inlining: true,
+                kernels,
+            };
+            let (result, runs) = compile_and_run(path, &source, switches, switches);
+            assert_eq!(
+                kernel_results(&result),
+                kernel_base(),
+                "{path:?}, kernels {kernels}"
+            );
+            assert_eq!(
+                runs > 0,
+                kernels,
+                "{path:?}, kernels {kernels}: {runs} runs"
+            );
+        }
+    }
+}
+
+/// The kernel is chosen when the code is compiled, and runs only while the switch is on.
+#[test]
+fn native_kernels_are_matched_at_compile_time_and_gated_at_run_time() {
+    let source = kernel_source();
+    let on = Switches {
+        inlining: true,
+        kernels: true,
+    };
+    let off = Switches {
+        inlining: true,
+        kernels: false,
+    };
+    for path in [Path::ScriptInRealm, Path::Module] {
+        let (result, runs) = compile_and_run(path, &source, on, off);
+        assert_eq!(
+            kernel_results(&result),
+            kernel_base(),
+            "{path:?}, compiled on, run off"
+        );
+        assert_eq!(runs, 0, "{path:?}, compiled on, run off");
+        let (result, runs) = compile_and_run(path, &source, off, on);
+        assert_eq!(
+            kernel_results(&result),
+            kernel_base(),
+            "{path:?}, compiled off, run on"
+        );
+        assert_eq!(runs, 0, "{path:?}, compiled off, run on");
     }
 }
