@@ -409,6 +409,18 @@ JSRuntime *JS_NewRuntime(void);
 void JS_SetRuntimeInfo(JSRuntime *rt, const char *info);
 void JS_SetMemoryLimit(JSRuntime *rt, size_t limit);
 void JS_SetGCThreshold(JSRuntime *rt, size_t gc_threshold);
+/* Servo: whether code compiled from now on has calls to small function
+   declarations replaced by their code (off by default; patch Q85).
+   CONFIG_CALL_INLINING_BY_DEFAULT starts every runtime with it on, for
+   QuickJS's own test programs such as run-test262; an embedder that sets the
+   switch overrides it. The bytecode keeps the decision: a cache of bytecode
+   needs the switch in its key. With CONFIG_NO_CALL_INLINING, always off. */
+void JS_SetCallInlining(JSRuntime *rt, JS_BOOL enable);
+JS_BOOL JS_GetCallInlining(JSRuntime *rt);
+/* Servo: whether a debugger records statement positions, watches frames or
+   native calls, or has set breakpoints in 'rt'; code compiled meanwhile has no
+   inlined calls (patch Q85) */
+JS_BOOL JS_IsDebuggerActive(JSRuntime *rt);
 /* use 0 to disable maximum stack size check */
 void JS_SetMaxStackSize(JSRuntime *rt, size_t stack_size);
 /* should be called when changing thread to update the stack top value

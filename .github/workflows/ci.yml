@@ -136,6 +136,12 @@ jobs:
 
   test262:
     runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        # The second leg starts every runtime with call inlining on (Q85).
+        cflags: ["", "-DCONFIG_CALL_INLINING_BY_DEFAULT"]
+    env:
+      TEST262_CFLAGS: ${{ matrix.cflags }}
     steps:
       - uses: actions/checkout@v4
       - uses: taiki-e/install-action@v2
