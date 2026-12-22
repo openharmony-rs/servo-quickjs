@@ -42,6 +42,13 @@
 //! write fails, the bytecode is compiled again from the source instead. Compiled with a context,
 //! code has the caller's native stack limit, as with a direct compilation, not that of a runtime
 //! of its own.
+//!
+//! The compiler's switches (`CompileSwitches`) are those of the runtime the code is compiled for:
+//! code compiled in a realm reads them there, when it is compiled; a runtime of its own takes those
+//! of the context's runtime, or of the runtime of the thread that created the frontend context,
+//! when it was created (a new runtime's if that thread has none); and a stencil's source compiled
+//! again takes those it was first compiled with, so that its bytecode is the same however it gets
+//! it.
 
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::ptr;
@@ -52,7 +59,7 @@ use servo_quickjs as q;
 
 use super::eval::{eval, options, source_buffer, CompileOptions};
 use super::exception::throw_error;
-use super::Cx;
+use super::{CompileSwitches, Cx};
 use crate::sys::jsapi as root;
 
 /// The kind of code a stencil holds, so that instantiating it with the matching entry point
@@ -76,6 +83,9 @@ struct Stencil {
     /// The script's text, which the bytecode's functions refer to for `toString` (patch Q81) and
     /// debuggers are told about. A stencil decoded without it gets functions without source.
     source: Option<ScriptSource>,
+    /// The compiler's switches the code was compiled with, for compiling it again from the source;
+    /// unknown for a decoded stencil, which has its bytecode.
+    switches: Option<CompileSwitches>,
 }
 
 struct LiveCode {
@@ -112,6 +122,7 @@ impl Stencil {
         kind: StencilKind,
         muted_errors: bool,
         source: Option<ScriptSource>,
+        switches: Option<CompileSwitches>,
     ) -> Stencil {
         Stencil {
             refs: AtomicUsize::new(1),
@@ -120,6 +131,7 @@ impl Stencil {
             kind,
             muted_errors,
             source,
+            switches,
         }
     }
 
@@ -281,10 +293,10 @@ impl Stencil {
     }
 
     /// The bytecode: written from the live code on its runtime's thread (`cx`), or else compiled
-    /// again from the source in a runtime of its own, within the native stack limit of `cx` or,
-    /// without a runtime, within `stack_quota` of the thread's stack (a frontend context's,
-    /// `StackLimit::ThreadQuota`). Live code that an instantiation took is then given up
-    /// (`settle`).
+    /// again from the source in a runtime of its own, with the switches of the first compilation,
+    /// within the native stack limit of `cx` or, without a runtime, within `stack_quota` of the
+    /// thread's stack (a frontend context's, `StackLimit::ThreadQuota`). Live code that an
+    /// instantiation took is then given up (`settle`).
     ///
     /// # Safety
     /// `cx` is the calling thread's runtime, if any. The stencil is used through a reference of
@@ -307,7 +319,10 @@ impl Stencil {
                 let stack = cx.map_or(StackLimit::ThreadQuota(stack_quota), |cx| {
                     StackLimit::Within(cx.rt)
                 });
-                let compiled = compile(stack, &source.url, &source.buffer, self.kind)?;
+                // Only decoded stencils have no switches, and they have their bytecode.
+                debug_assert!(self.switches.is_some());
+                let switches = self.switches.unwrap_or_else(CompileSwitches::current);
+                let compiled = compile(stack, switches, &source.url, &source.buffer, self.kind)?;
                 self.bytecode.get_or_init(|| Bytecode::Owned(compiled))
             }
         };
@@ -530,7 +545,6 @@ struct Delazifications {
 }
 
 /// What a `JS::FrontendContext*` points to.
-#[derive(Default)]
 struct FrontendContext {
     /// The stack a compilation may use, from `SetNativeStackQuota`, measured from the base of the
     /// calling thread's stack as SpiderMonkey measures it (from where the compilation starts where
@@ -538,6 +552,9 @@ struct FrontendContext {
     /// no more than nine tenths of the thread's stack where the shim knows it; where it does not
     /// (see `thread_stack`), a thread with less stack than that needs a quota.
     stack_quota: usize,
+    /// The compiler's switches of the runtime of the thread that created it, or a new runtime's if
+    /// that thread had none.
+    switches: CompileSwitches,
     /// The script that failed to compile last.
     failed: Option<FailedCompilation>,
 }
@@ -554,7 +571,11 @@ struct FailedCompilation {
 }
 
 pub(crate) unsafe fn NewFrontendContext() -> *mut root::JS::FrontendContext {
-    Box::into_raw(Box::<FrontendContext>::default()) as *mut root::JS::FrontendContext
+    Box::into_raw(Box::new(FrontendContext {
+        stack_quota: 0,
+        switches: CompileSwitches::current(),
+        failed: None,
+    })) as *mut root::JS::FrontendContext
 }
 
 pub(crate) unsafe fn DestroyFrontendContext(fc: *mut root::JS::FrontendContext) {
@@ -640,6 +661,7 @@ unsafe fn compile_utf8_to_stencil(
     fc.failed = None;
     match compile(
         StackLimit::ThreadQuota(fc.stack_quota),
+        fc.switches,
         &options.filename,
         &source,
         kind,
@@ -649,6 +671,7 @@ unsafe fn compile_utf8_to_stencil(
             kind,
             options.base._base.mutedErrors_,
             Some(script_source(options, source)),
+            Some(fc.switches),
         ))) as *mut root::JS::Stencil,
         Err(error) => {
             fc.failed = Some(FailedCompilation {
@@ -756,12 +779,15 @@ pub(crate) unsafe fn CompileModuleScriptToStencil3(
     }
 }
 
-/// Compilation with a context. A script or module is compiled in `cx`'s runtime and realm unless a
-/// debugger is active (`compile_live`). Anything else is compiled in a runtime of its own, as with
-/// a frontend context without a quota (`FrontendContext::stack_quota`), not within `cx`'s quota,
-/// and a failure is thrown in `cx` at once, as the caller has no later step at which to convert
-/// the errors of a frontend context: `ConvertFrontendErrorsToRuntimeErrors` compiles the source
-/// again in `cx`, which throws the same error at the same position.
+/// Compilation with a context. A script or module is compiled in `cx`'s runtime and realm, unless
+/// there is no realm, a debugger is active or an exception is pending (`compile_live`). Anything
+/// else is compiled in a runtime of its own, with `cx`'s compiler switches, as with a frontend
+/// context created on `cx`'s thread without a quota (`FrontendContext::stack_quota`), not within
+/// `cx`'s quota, and a failure is thrown in `cx` at once, as the caller has no later step at which
+/// to convert the errors of a frontend context: `ConvertFrontendErrorsToRuntimeErrors` compiles the
+/// source again in `cx`, which throws the same error at the same position, unless it compiles with
+/// other switches, as while a debugger is active there: of two errors that only compiling finds,
+/// another one can then be thrown (patch Q85).
 ///
 /// # Safety
 /// `cx` is the calling thread's context, `options` valid, and `units` points to `len` bytes.
@@ -805,9 +831,11 @@ unsafe fn compile_utf16_with_context(
     compile_with_context(cx, options, text.as_ptr(), text.len(), kind)
 }
 
-/// Compiles a classic script or module in `cx`'s current realm, for a stencil that keeps the code;
-/// a null stencil with the error pending if compiling fails. `None` outside a realm, while a
-/// debugger is active, whose instantiations compile the script again, and while an exception is
+/// Compiles a classic script or module in `cx`'s current realm, for a stencil that keeps the code
+/// and the compiler switches, read before it is compiled; a null stencil with the error pending if
+/// compiling fails. `None` outside a realm; while a debugger is active, whose instantiations compile
+/// the script again; while QuickJS's own test finds one (a breakpoint or hook left after the last
+/// debuggee went), with which it would compile without the switches; and while an exception is
 /// pending, which QuickJS's parser can replace with an error it throws while it looks ahead.
 ///
 /// # Safety
@@ -821,12 +849,16 @@ unsafe fn compile_live(
 ) -> Option<*mut root::JS::Stencil> {
     let cx = Cx::from_raw(cx);
     tidy_stencils(cx.rt);
-    if cx.current_realm().is_null() || cx.debugger.is_active() || q::JS_HasException(cx.qctx()) != 0
+    if cx.current_realm().is_null()
+        || cx.debugger.is_active()
+        || q::JS_IsDebuggerActive(cx.rt) != 0
+        || q::JS_HasException(cx.qctx()) != 0
     {
         return None;
     }
     let options = self::options(options);
     let source = source_buffer(options.base.lineno, units, len);
+    let switches = CompileSwitches::of(cx.rt);
     let code = eval(cx, options, &source, compile_flags(kind));
     if q::JS_IsException(code) != 0 {
         return Some(ptr::null_mut());
@@ -840,6 +872,7 @@ unsafe fn compile_live(
         kind,
         options.base._base.mutedErrors_,
         Some(script_source(options, source)),
+        Some(switches),
     )));
     *(*stencil).lock_live() = Some(LiveCode {
         rt: cx.rt,
@@ -920,12 +953,13 @@ unsafe fn set_stack_limit(rt: *mut q::JSRuntime, stack: StackLimit) {
 
 /// Compiles `source` in a runtime of its own, on the calling thread, to the bytecode of a global
 /// script or module, or to the type and message of the error compiling threw ("stack overflow"
-/// beyond `stack`).
+/// beyond `stack`). The runtime takes `switches`, those of the runtime the code is compiled for.
 ///
 /// # Safety
 /// `source` ends with a NUL (`source_buffer`), and a runtime in `stack` is the calling thread's.
 unsafe fn compile(
     stack: StackLimit,
+    switches: CompileSwitches,
     filename: &CStr,
     source: &[u8],
     kind: StencilKind,
@@ -940,6 +974,7 @@ unsafe fn compile(
     if rt.is_null() {
         return Err(out_of_memory());
     }
+    switches.apply(rt);
     let ctx = q::JS_NewContext(rt);
     let result = if ctx.is_null() {
         Err(out_of_memory())
@@ -1296,6 +1331,7 @@ unsafe fn decode(
         kind,
         flags & FLAG_MUTED_ERRORS != 0,
         source,
+        None,
     ))
 }
 

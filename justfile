@@ -176,9 +176,10 @@ fuzz_target := absolute_path(env_var_or_default("FUZZ_TARGET_DIR", target + "/fu
 fuzz target *args:
     CC={{clang}} CXX={{clangxx}} CFLAGS="-fsanitize=address,undefined,fuzzer-no-link {{ubsan}}" LIBCLANG_PATH={{libclang}} CARGO_TARGET_DIR={{fuzz_target}} cargo +nightly fuzz run --target "$(rustc +nightly -vV | sed -n 's/^host: //p')" {{target}} fuzz/corpus/{{target}} -- {{args}}
 
-# Run each fuzz target for `seconds` from its corpus.
+# Run each fuzz target for `seconds` from its corpus, then `eval` again with call inlining on (Q85).
 fuzz-smoke seconds="60":
     for t in clone_read eval strings; do just fuzz $t -max_total_time={{seconds}} -timeout=10 -rss_limit_mb=4096 || exit 1; done
+    QJS_CALL_INLINING=1 just fuzz eval -max_total_time={{seconds}} -timeout=10 -rss_limit_mb=4096
 
 bench_dir := target + "/bench"
 # "ohos" builds the runner as a static aarch64 binary with the OpenHarmony SDK's compiler (the default

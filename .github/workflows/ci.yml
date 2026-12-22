@@ -57,6 +57,8 @@ jobs:
         run: just lint
       - name: Tests
         run: just test
+      - name: Tests with call inlining on
+        run: QJS_CALL_INLINING=1 just test
       - name: Tests of the QuickJS crate, with and without the debugger
         run: just test-quickjs
       - name: Tests without the debugger
@@ -179,5 +181,5 @@ jobs:
           echo "ASAN_SYMBOLIZER_PATH=$symbolizer" >> "$GITHUB_ENV"
       - name: System ICU, for the Intl subset
         run: pkg-config --exists icu-i18n || (sudo apt-get update && sudo apt-get install -y libicu-dev)
-      - name: Fuzz each target for a minute
+      - name: Fuzz each target for a minute, then eval again with call inlining on
         run: just fuzz-smoke 60
