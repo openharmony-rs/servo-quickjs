@@ -251,30 +251,47 @@ pub(crate) unsafe fn call_inlining(cx: *mut root::JSContext) -> bool {
     q::JS_GetCallInlining(Cx::from_raw(cx).rt) != 0
 }
 
+pub(crate) unsafe fn set_native_kernels(cx: *mut root::JSContext, enabled: bool) {
+    q::JS_SetNativeKernels(Cx::from_raw(cx).rt, enabled as c_int);
+}
+
+pub(crate) unsafe fn native_kernels(cx: *mut root::JSContext) -> bool {
+    q::JS_GetNativeKernels(Cx::from_raw(cx).rt) != 0
+}
+
+pub(crate) unsafe fn native_kernel_runs(cx: *mut root::JSContext) -> u64 {
+    q::JS_GetNativeKernelRuns(Cx::from_raw(cx).rt)
+}
+
 /// The compiler's switches of a runtime, which a compilation in a runtime of its own copies from
 /// the runtime it compiles for (`stencil.rs`). The bytecode keeps what they decided.
 #[derive(Clone, Copy)]
 pub(crate) struct CompileSwitches {
     call_inlining: bool,
+    native_kernels: bool,
 }
 
 impl CompileSwitches {
-    /// Those a new runtime of the shim starts with, whatever QuickJS's default
-    /// (`CONFIG_CALL_INLINING_BY_DEFAULT`, for QuickJS's own test programs): inlining of calls
-    /// (patch Q85) off, except that `QJS_CALL_INLINING=1` turns it on, for tests and comparisons.
-    /// Bytecode compiled with inlining on keeps its inlined calls when the switch changes: a cache
-    /// of bytecode or stencils needs the switch in its key.
+    /// Those a new runtime of the shim starts with, whatever QuickJS's defaults
+    /// (`CONFIG_CALL_INLINING_BY_DEFAULT` and `CONFIG_NATIVE_KERNELS_BY_DEFAULT`, for QuickJS's own
+    /// test programs): inlining of calls (patch Q85) and the native kernels (patch Q86) off,
+    /// except that `QJS_CALL_INLINING=1` and `QJS_NATIVE_KERNELS=1` turn each on, for tests and
+    /// comparisons. Bytecode compiled with inlining on keeps its inlined calls when the switch
+    /// changes, and bytecode compiled with the kernels off never runs one: a cache of bytecode or
+    /// stencils needs both switches in its key.
     pub(crate) fn initial() -> Self {
-        static CALL_INLINING: OnceLock<bool> = OnceLock::new();
-        CompileSwitches {
-            call_inlining: *CALL_INLINING
-                .get_or_init(|| std::env::var_os("QJS_CALL_INLINING").is_some_and(|v| v == "1")),
-        }
+        static INITIAL: OnceLock<CompileSwitches> = OnceLock::new();
+        let on = |name| std::env::var_os(name).is_some_and(|v| v == "1");
+        *INITIAL.get_or_init(|| CompileSwitches {
+            call_inlining: on("QJS_CALL_INLINING"),
+            native_kernels: on("QJS_NATIVE_KERNELS"),
+        })
     }
 
     pub(crate) unsafe fn of(rt: *mut q::JSRuntime) -> Self {
         CompileSwitches {
             call_inlining: q::JS_GetCallInlining(rt) != 0,
+            native_kernels: q::JS_GetNativeKernels(rt) != 0,
         }
     }
 
@@ -286,6 +303,7 @@ impl CompileSwitches {
 
     pub(crate) unsafe fn apply(self, rt: *mut q::JSRuntime) {
         q::JS_SetCallInlining(rt, self.call_inlining as c_int);
+        q::JS_SetNativeKernels(rt, self.native_kernels as c_int);
     }
 }
 
