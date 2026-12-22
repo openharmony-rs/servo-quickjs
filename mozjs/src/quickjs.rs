@@ -274,6 +274,42 @@ pub fn stencil_hand_overs(stencil: *mut crate::jsapi::JS::Stencil) -> usize {
     crate::engine::stencil_hand_overs(stencil)
 }
 
+/// Turns the compiler's inlining of calls to small functions (patch Q85) on or off for the runtime
+/// of `cx`. A runtime starts with it off, or on with `QJS_CALL_INLINING=1`, as do the compilations
+/// of frontend contexts created on a thread without a runtime; the variable is read once per
+/// process, and a build with `CONFIG_NO_CALL_INLINING` inlines nothing whatever it says. Code
+/// compiled for `cx` from then on follows the switch: in its realms, and in a runtime of its own
+/// (stencils compiled outside a realm, while a debugger is active or with an exception pending,
+/// frontend contexts created on `cx`'s thread from then on). When a stencil's bytecode is compiled
+/// again from its source, as when its code went before its bytecode was written, it takes the
+/// switch the stencil was first compiled with; an instantiation while a debugger is active compiles
+/// a copy of its own without inlining, and `ConvertFrontendErrorsToRuntimeErrors` compiles with the
+/// caller's switch at that call.
+///
+/// The bytecode keeps the decision: code compiled with inlining on keeps its inlined calls when the
+/// switch is turned off. An embedder that caches bytecode or stencils keys the cache on the switch
+/// the code was compiled with, read when the compilation was requested or the frontend context
+/// created, and kept with the code until it is stored. Reading `call_inlining` at any time will do
+/// only for an embedder that sets the switch once per runtime before it compiles anything, and
+/// creates its frontend contexts after that on a thread with that runtime. A decoded stencil
+/// carries no record of the switch.
+///
+/// # Safety
+/// `cx` must be the live context of the calling thread.
+pub unsafe fn set_call_inlining(cx: *mut crate::jsapi::JSContext, enabled: bool) {
+    crate::engine::set_call_inlining(cx, enabled)
+}
+
+/// Whether the compiler inlines calls to small functions for the runtime of `cx`
+/// (`set_call_inlining`): the switch that a compilation requested now takes, for the key of a cache
+/// of bytecode or stencils.
+///
+/// # Safety
+/// `cx` must be the live context of the calling thread.
+pub unsafe fn call_inlining(cx: *mut crate::jsapi::JSContext) -> bool {
+    crate::engine::call_inlining(cx)
+}
+
 /// Encodes a stencil like `EncodeStencil_C`, but without the script's text (patch Q81), only its
 /// length: the encoding can then only be decoded given the same text (`decode_stencil_with_source`
 /// or `decode_stencil_borrowing`). For an embedder that has the script's text when it decodes,
