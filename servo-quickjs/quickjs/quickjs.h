@@ -425,6 +425,12 @@ void JS_SetGCStartupTimeLimit(JSRuntime *rt, uint32_t ms);
 /* Servo: runs a GC if the heap has grown by a quarter, and by at least 1 MiB,
    since the last one; returns whether it did. Ends start-up (patch Q76) */
 JS_BOOL JS_MaybeRunGC(JSRuntime *rt);
+/* Servo: whether code compiled from now on has calls to small function
+   declarations replaced by their code (on by default, patch Q85). The bytecode
+   keeps the decision: a cache of bytecode needs the switch in its key. With
+   CONFIG_NO_CALL_INLINING, always off. */
+void JS_SetCallInlining(JSRuntime *rt, JS_BOOL enable);
+JS_BOOL JS_GetCallInlining(JSRuntime *rt);
 /* use 0 to disable maximum stack size check */
 void JS_SetMaxStackSize(JSRuntime *rt, size_t stack_size);
 /* should be called when changing thread to update the stack top value

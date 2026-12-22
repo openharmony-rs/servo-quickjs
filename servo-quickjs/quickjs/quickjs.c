@@ -405,6 +405,8 @@ struct JSRuntime {
     void *host_promise_rejection_tracker_opaque;
 
     struct list_head job_list; /* list of JSJobEntry.link */
+    /* Servo: whether the compiler inlines calls to small functions (JS_SetCallInlining, Q85) */
+    BOOL call_inlining;
     /* Servo: host job queue */
     JSEnqueueJobHook *enqueue_job_hook;
     void *enqueue_job_opaque;
@@ -871,7 +873,8 @@ typedef struct JSFunctionBytecode {
     uint8_t has_breakpoints : 1; /* Servo: some instructions are OP_breakpoint (Q45) */
     uint8_t is_toplevel : 1; /* Servo: the code of a script, module or eval (Q47) */
     uint8_t has_statement_positions : 1; /* Servo: in the runtime's table (Q49) */
-    /* XXX: 7 bits available */
+    uint8_t is_inlinable : 1; /* Servo: while compiling, calls to it can be inlined (Q85) */
+    /* XXX: 6 bits available */
     uint8_t *byte_code_buf; /* (self pointer) */
     int byte_code_len;
     JSAtom func_name;
@@ -2477,6 +2480,9 @@ JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque)
     rt->malloc_gc_threshold = 256 * 1024;
     rt->gc_startup_time_limit_ms = JS_GC_STARTUP_TIME_LIMIT_MS; /* Servo (patch Q76) */
     rt->associated_gc_threshold = js_associated_gc_threshold(0, FALSE); /* Servo (patch Q43) */
+#ifndef CONFIG_NO_CALL_INLINING
+    rt->call_inlining = TRUE; /* Servo (Q85) */
+#endif
 
     init_list_head(&rt->context_list);
     init_list_head(&rt->gc_obj_list);
@@ -2668,6 +2674,34 @@ JS_BOOL JS_MaybeRunGC(JSRuntime *rt)
         rt->malloc_gc_threshold = js_gc_threshold(rt, rt->gc_last_heap_size);
     return TRUE;
 }
+
+/* Servo (patch Q85): no effect with CONFIG_NO_CALL_INLINING */
+void JS_SetCallInlining(JSRuntime *rt, JS_BOOL enable)
+{
+#ifndef CONFIG_NO_CALL_INLINING
+    rt->call_inlining = enable;
+#endif
+}
+
+/* Servo (patch Q85) */
+JS_BOOL JS_GetCallInlining(JSRuntime *rt)
+{
+    return rt->call_inlining;
+}
+
+#ifndef CONFIG_NO_CALL_INLINING
+/* Servo: whether a debugger records statement positions, watches frames or native
+   calls, or has set breakpoints; then no call is inlined (Q85) */
+static BOOL js_debugger_active(JSRuntime *rt)
+{
+#ifdef CONFIG_DEBUGGER
+    return rt->debug_positions || rt->frame_enter_hook || rt->frame_exit_hook ||
+        rt->native_call_hook || rt->breakpoint_function_count;
+#else
+    return FALSE;
+#endif
+}
+#endif
 
 #define malloc(s) malloc_is_forbidden(s)
 #define free(p) free_is_forbidden(p)
@@ -23795,6 +23829,22 @@ typedef struct JSNameIndex {
     int prev_size;
 } JSNameIndex;
 
+/* Servo: a set of atoms, a bit per atom (Q85) */
+typedef struct JSAtomSet {
+    uint8_t *bits;
+    uint32_t size; /* in bytes */
+} JSAtomSet;
+
+typedef struct JSInlineState JSInlineState;
+
+/* Servo: what the compiler learns about a script for the inlining of calls (Q85) */
+typedef struct JSInlineInfo {
+    JSAtomSet assigned; /* names of the variables assigned somewhere */
+    JSAtomSet inlinable; /* names of the function declarations whose calls can be inlined */
+    BOOL disabled; /* by a direct eval, or for lack of memory */
+    JSInlineState *state; /* for resolve_variables(), allocated when first needed */
+} JSInlineInfo;
+
 typedef struct JSFunctionDef {
     JSContext *ctx;
     struct JSFunctionDef *parent;
@@ -23925,6 +23975,14 @@ typedef struct JSFunctionDef {
     JSNameIndex closure_ref_index;
     JSNameIndex global_var_index;
     int linked_var_count;
+    /* Servo: the parser's, NULL if no call is inlined; the children that are small
+       function declarations, created first; while resolve_variables() runs, the calls
+       being inlined, NULL if none can be (Q85) */
+    JSInlineInfo *inline_info;
+    struct JSFunctionDef **inline_decls;
+    int inline_decl_count;
+    int inline_decl_size;
+    JSInlineState *inline_state;
 } JSFunctionDef;
 
 typedef struct JSToken {
@@ -23990,6 +24048,7 @@ typedef struct JSParseState {
     uint32_t source_start;
     uint32_t source_end;
     JSScriptSource *script_source;
+    JSInlineInfo inline_info; /* Servo (Q85) */
 } JSParseState;
 
 /* Servo: script sources (Q81). 'text' may be NULL. */
@@ -28903,6 +28962,71 @@ static BOOL has_with_scope(JSFunctionDef *s, int scope_level)
     return FALSE;
 }
 
+#ifndef CONFIG_NO_CALL_INLINING
+static BOOL atom_set_has(const JSAtomSet *set, JSAtom atom)
+{
+    return (atom >> 3) < set->size && (set->bits[atom >> 3] >> (atom & 7)) & 1;
+}
+
+static no_inline int atom_set_grow(JSRuntime *rt, JSAtomSet *set, uint32_t i)
+{
+    uint32_t size;
+    uint8_t *p;
+
+    for (size = max_int(64, set->size); size <= i; size *= 2)
+        continue;
+    p = js_realloc_rt(rt, set->bits, size);
+    if (!p)
+        return -1;
+    memset(p + set->size, 0, size - set->size);
+    set->bits = p;
+    set->size = size;
+    return 0;
+}
+
+/* -1 if out of memory */
+static inline int atom_set_add(JSRuntime *rt, JSAtomSet *set, JSAtom atom)
+{
+    uint32_t i = atom >> 3;
+
+    if (__JS_AtomIsTaggedInt(atom))
+        return 0;
+    if (i >= set->size && atom_set_grow(rt, set, i))
+        return -1;
+    set->bits[i] |= 1 << (atom & 7);
+    return 0;
+}
+
+static no_inline void note_assigned_name1(JSParseState *s, JSAtom name)
+{
+    if (atom_set_add(s->ctx->rt, &s->inline_info.assigned, name))
+        s->inline_info.disabled = TRUE;
+}
+
+/* Servo: a variable named 'name' is assigned somewhere, so calls through that name
+   are not inlined (Q85). Out of line, not to grow the frames of the recursive
+   parser. */
+static inline void note_assigned_name(JSParseState *s, JSAtom name)
+{
+    if (s->cur_func->inline_info)
+        note_assigned_name1(s, name);
+}
+#else
+static inline void note_assigned_name(JSParseState *s, JSAtom name)
+{
+}
+#endif
+
+static void js_free_inline_info(JSRuntime *rt, JSInlineInfo *ii)
+{
+    js_free_rt(rt, ii->assigned.bits);
+    js_free_rt(rt, ii->inlinable.bits);
+    js_free_rt(rt, ii->state);
+    memset(ii, 0, sizeof(*ii));
+}
+
+static void note_const_function(JSParseState *s, JSAtom name, int pos);
+
 static __exception int get_lvalue(JSParseState *s, int *popcode, int *pscope,
                                   JSAtom *pname, int *plabel, int *pdepth, BOOL keep,
                                   int tok)
@@ -28920,6 +29044,7 @@ static __exception int get_lvalue(JSParseState *s, int *popcode, int *pscope,
     case OP_scope_get_var:
         name = get_u32(fd->byte_code.buf + fd->last_opcode_pos + 1);
         scope = get_u16(fd->byte_code.buf + fd->last_opcode_pos + 5);
+        note_assigned_name(s, name); /* Servo (Q85) */
         if ((name == JS_ATOM_arguments || name == JS_ATOM_eval) &&
             (fd->js_mode & JS_MODE_STRICT)) {
             return js_parse_error(s, "invalid lvalue in strict mode");
@@ -29158,6 +29283,8 @@ static void put_lvalue(JSParseState *s, int opcode, int scope,
 
     switch(opcode) {
     case OP_scope_get_var:  /* val -- */
+        if (!is_let)
+            note_assigned_name(s, name); /* Servo (Q85) */
         emit_op(s, is_let ? OP_scope_put_var_init : OP_scope_put_var);
         emit_u32(s, name);  /* has refcount */
         emit_u16(s, scope);
@@ -30375,6 +30502,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                     emit_op(s, OP_apply_eval);
                     emit_u16(s, fd->scope_level);
                     fd->has_eval_call = TRUE;
+                    s->inline_info.disabled = TRUE; /* Servo (Q85) */
                     break;
                 default:
                     if (call_type == FUNC_CALL_SUPER_CTOR) {
@@ -30429,6 +30557,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                     emit_u16(s, arg_count);
                     emit_u16(s, fd->scope_level);
                     fd->has_eval_call = TRUE;
+                    s->inline_info.disabled = TRUE; /* Servo (Q85) */
                     break;
                 default:
                     if (call_type == FUNC_CALL_SUPER_CTOR) {
@@ -31612,10 +31741,16 @@ static __exception int js_parse_var(JSParseState *s, int parse_flags, int tok,
                     put_lvalue(s, opcode, scope, name1, label,
                                PUT_LVALUE_NOKEEP, FALSE);
                 } else {
+                    int init_pos = fd->byte_code.size;
                     if (js_parse_assign_expr2(s, parse_flags))
                         goto var_error;
                     set_object_name(s, name);
+                    /* Servo (Q85) */
+                    if (tok == TOK_CONST)
+                        note_const_function(s, name, init_pos);
                     emit_source_pos(s, source_ptr);
+                    if (tok == TOK_VAR)
+                        note_assigned_name(s, name); /* Servo (Q85) */
                     emit_op(s, (tok == TOK_CONST || tok == TOK_LET) ?
                         OP_scope_put_var_init : OP_scope_put_var);
                     emit_atom(s, name);
@@ -31785,6 +31920,8 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
                 JS_FreeAtom(s->ctx, var_name);
                 return -1;
             }
+            if (tok == TOK_VAR)
+                note_assigned_name(s, var_name); /* Servo (Q85) */
             emit_op(s, (tok == TOK_CONST || tok == TOK_LET) ?
                     OP_scope_put_var_init : OP_scope_put_var);
             emit_atom(s, var_name);
@@ -31832,6 +31969,7 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
         set_object_name(s, var_name);
         emit_source_pos(s, source_ptr);
         if (var_name != JS_ATOM_NULL) {
+            note_assigned_name(s, var_name); /* Servo (Q85) */
             emit_op(s, OP_scope_put_var);
             emit_atom(s, var_name);
             emit_u16(s, fd->scope_level);
@@ -35282,6 +35420,7 @@ static JSFunctionDef *js_new_function_def(JSContext *ctx,
         fd->js_mode = parent->js_mode;
         fd->parent_scope_level = parent->scope_level;
         fd->script_or_module = js_dup_script_or_module(parent->script_or_module);
+        fd->inline_info = parent->inline_info; /* Servo (Q85) */
     }
     fd->strip_debug = ((ctx->rt->strip_flags & JS_STRIP_DEBUG) != 0);
     fd->strip_source = ((ctx->rt->strip_flags & (JS_STRIP_DEBUG | JS_STRIP_SOURCE)) != 0);
@@ -35411,6 +35550,8 @@ static void js_free_function_def(JSContext *ctx, JSFunctionDef *fd)
     JS_FreeAtom(ctx, fd->filename);
     dbuf_free(&fd->pc2line);
     free_name_indexes(ctx, fd); /* Servo (Q62) */
+
+    js_free(ctx, fd->inline_decls); /* Servo (Q85) */
 
     if (fd->parent) {
         /* remove in parent list */
@@ -37467,6 +37608,833 @@ static int get_label_pos(JSFunctionDef *s, int label)
     return pos;
 }
 
+/* Servo: compile-time inlining of calls to small functions (Q85). A call 'f(a, b)' is
+   replaced by the code of 'f' when 'f' resolves to the function declaration of an
+   enclosing function (not of a script's or a module's top level, whose bindings are
+   global or module variables), no variable named 'f' is assigned anywhere in the
+   script, the script has no direct eval and no 'with' encloses the call, and 'f',
+   compiled before its callers, is a plain function whose code is only operators on
+   its parameters and constants, ending in a return. The arguments are evaluated as
+   before. Extra ones are dropped. Constants take the place of their parameters, and
+   so do variable reads when nothing that can change the variable runs between the
+   read and the function's reads of the parameter. The arguments that the function
+   reads first, once each and in order, stay on the stack; the others are stored in
+   temporary variables, which are cleared after the function's code. A missing
+   argument is undefined. An exception thrown by the inlined code has no frame for 'f'
+   in its stack. */
+
+#ifndef CONFIG_NO_CALL_INLINING
+
+#define INLINE_CODE_MAX 64 /* bytes of the code of an inlined function */
+#define INLINE_PASS1_MAX 256 /* bytes of the pass 1 code of a function that may be */
+#define INLINE_ARGS_MAX 8 /* parameters of an inlined function, and arguments of a call */
+#define INLINE_SCAN_MAX 2048 /* bytes of pass 1 code from a callee to its call */
+#define INLINE_PENDING_MAX 8 /* calls being inlined, nested in each other's arguments */
+#define INLINE_INSNS_MAX 128 /* instructions of the arguments of an inlined call */
+
+typedef struct JSInlineCall {
+    JSFunctionBytecode *b;
+    int call_pos; /* of the call in the pass 1 code */
+    int argc;
+    int out_pos; /* where the code of the arguments starts in the output */
+    uint8_t callee[3]; /* the read of the callee, output if the call is not inlined */
+} JSInlineCall;
+
+/* Servo: the calls being inlined in the function whose variables are resolved. It is
+   not in the frame of resolve_variables(), which is part of the recursive
+   js_create_function()'s (Q85) */
+struct JSInlineState {
+    JSInlineCall calls[INLINE_PENDING_MAX];
+    int count;
+    int tmp[INLINE_ARGS_MAX]; /* temporary variables, -1 until needed */
+};
+
+static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd);
+
+/* Servo: whether 'fd' may be a function whose calls are inlined: a small plain function
+   without functions inside, and, unless 'with_calls', without calls (Q85) */
+static BOOL may_be_inlinable(JSFunctionDef *fd, BOOL with_calls)
+{
+    const uint8_t *p, *end;
+
+    if (fd->func_kind != JS_FUNC_NORMAL || !list_empty(&fd->child_list) ||
+        fd->byte_code.size > INLINE_PASS1_MAX)
+        return FALSE;
+    if (with_calls)
+        return TRUE;
+    p = fd->byte_code.buf;
+    for (end = p + fd->byte_code.size; p < end; p += opcode_info[*p].size) {
+        if (*p == OP_call)
+            return FALSE;
+    }
+    return TRUE;
+}
+
+/* Servo: 'fd', bound to 'name', is created before the other children of 'parent', and
+   calls through that name may be inlined (Q85) */
+static void add_inline_decl(JSContext *ctx, JSFunctionDef *parent, JSFunctionDef *fd,
+                            JSAtom name)
+{
+    JSFunctionDef **p;
+    int size;
+
+    if (parent->inline_decl_count == parent->inline_decl_size) {
+        size = max_int(8, parent->inline_decl_size * 2);
+        p = js_realloc_rt(ctx->rt, parent->inline_decls, size * sizeof(*p));
+        if (!p)
+            return;
+        parent->inline_decls = p;
+        parent->inline_decl_size = size;
+    }
+    if (atom_set_add(ctx->rt, &parent->inline_info->inlinable, name))
+        return;
+    parent->inline_decls[parent->inline_decl_count++] = fd;
+}
+
+/* Servo: the function 'fd', just parsed, whose constant pool slot is set, is a
+   declaration whose calls may be inlined if it is small, of a function rather than of
+   a script's or a module's top level, where declarations are global or module
+   variables (Q85) */
+static no_inline void note_inline_decl(JSParseState *s, JSFunctionDef *fd, int func_type)
+{
+    if (fd->parent_cpool_idx >= 0 && !s->cur_func->is_global_var &&
+        (func_type == JS_PARSE_FUNC_STATEMENT || func_type == JS_PARSE_FUNC_VAR) &&
+        may_be_inlinable(fd, TRUE))
+        add_inline_decl(s->ctx, s->cur_func, fd, fd->func_name);
+}
+
+/* Servo: the constant 'name' of the current function, whose initializer is output from
+   'pos', is bound to a function whose calls may be inlined if the initializer is just
+   that function's expression (Q85) */
+static void note_const_function(JSParseState *s, JSAtom name, int pos)
+{
+    JSFunctionDef *fd = s->cur_func, *fd1;
+    const uint8_t *bc = fd->byte_code.buf;
+    int size = fd->byte_code.size - pos, idx = fd->scopes[fd->scope_level].first;
+
+    if (!fd->inline_info || fd->is_global_var || list_empty(&fd->child_list) ||
+        !(size == 5 || (size == 10 && bc[pos + 5] == OP_set_name)) || bc[pos] != OP_fclosure)
+        return;
+    fd1 = list_entry(fd->child_list.prev, JSFunctionDef, link);
+    if (fd1->parent_cpool_idx < 0 || fd1->parent_cpool_idx != get_u32(bc + pos + 1) ||
+        idx < 0 || fd->vars[idx].var_name != name || !fd->vars[idx].is_const ||
+        !may_be_inlinable(fd1, TRUE))
+        return;
+    fd->vars[idx].func_pool_idx = fd1->parent_cpool_idx;
+    add_inline_decl(s->ctx, fd, fd1, name);
+}
+
+/* Servo: how an instruction of a function whose calls are inlined runs (Q85) */
+enum {
+    INLINE_OP_NONE, /* not allowed */
+    INLINE_OP_PURE, /* cannot call user code */
+    INLINE_OP_CALLS, /* can call user code */
+    INLINE_OP_RETURN,
+};
+
+/* Servo: the instructions allowed in a function whose calls are inlined (Q85). Those
+   that can call user code, which can change a variable whose read took the place of a
+   parameter, are the operators that convert an object operand to a primitive, calling
+   its valueOf, toString or Symbol.toPrimitive, or a Proxy's traps: + - * / % **
+   (js_add_slow(), js_binary_arith_slow()), << >> & | ^ (js_binary_logic_slow()), >>>
+   (js_shr_slow()), < <= > >= (js_relational_slow()), == != (js_eq_slow()), unary + -
+   ++ -- (js_unary_arith_slow()) and ~ (js_not_slow()). The others cannot: parameter
+   reads and constants; ! (JS_ToBoolFree()), typeof and its tests
+   (js_operator_typeof(), which reads a Proxy's is_func flag, no trap), === !==
+   (js_strict_eq2()) and the undefined and null tests only look at the tags,
+   identities and string contents of their operands. Freeing values runs no
+   JavaScript: a finalization registry only queues a job. */
+static int inline_op_kind(int op)
+{
+    switch (op) {
+    case OP_get_arg:
+    case OP_push_i32:
+    case OP_push_atom_value:
+    case OP_undefined:
+    case OP_null:
+    case OP_push_true:
+    case OP_push_false:
+    case OP_lnot:
+    case OP_typeof:
+    case OP_strict_eq:
+    case OP_strict_neq:
+#if SHORT_OPCODES
+    case OP_get_arg0:
+    case OP_get_arg1:
+    case OP_get_arg2:
+    case OP_get_arg3:
+    case OP_push_minus1:
+    case OP_push_0:
+    case OP_push_1:
+    case OP_push_2:
+    case OP_push_3:
+    case OP_push_4:
+    case OP_push_5:
+    case OP_push_6:
+    case OP_push_7:
+    case OP_push_i8:
+    case OP_push_i16:
+    case OP_push_empty_string:
+    case OP_is_undefined:
+    case OP_is_null:
+    case OP_typeof_is_undefined:
+    case OP_typeof_is_function:
+#endif
+        return INLINE_OP_PURE;
+    case OP_neg:
+    case OP_plus:
+    case OP_not:
+    case OP_inc:
+    case OP_dec:
+    case OP_mul:
+    case OP_div:
+    case OP_mod:
+    case OP_add:
+    case OP_sub:
+    case OP_pow:
+    case OP_shl:
+    case OP_sar:
+    case OP_shr:
+    case OP_lt:
+    case OP_lte:
+    case OP_gt:
+    case OP_gte:
+    case OP_eq:
+    case OP_neq:
+    case OP_and:
+    case OP_xor:
+    case OP_or:
+        return INLINE_OP_CALLS;
+    case OP_return:
+    case OP_return_undef:
+        return INLINE_OP_RETURN;
+    default:
+        return INLINE_OP_NONE;
+    }
+}
+
+/* Servo: whether calls to 'b' can be replaced by its code, which then uses no variable,
+   closure variable or constant, and leaves nothing but its result on the stack: the
+   code of 'function f(a) { a; }' returns with 'a' still there, for the frame to free
+   (Q85) */
+static BOOL js_is_inlinable(JSFunctionBytecode *b)
+{
+    const uint8_t *p = b->byte_code_buf, *end = p + b->byte_code_len;
+    int depth = 0;
+
+    if (b->func_kind != JS_FUNC_NORMAL || !b->has_simple_parameter_list ||
+        b->arg_count > INLINE_ARGS_MAX || b->byte_code_len > INLINE_CODE_MAX)
+        return FALSE;
+    for (; p < end; p += short_opcode_info(*p).size) {
+        switch (inline_op_kind(*p)) {
+        case INLINE_OP_NONE:
+            return FALSE;
+        case INLINE_OP_RETURN:
+            return p + 1 == end && depth == (*p == OP_return);
+        default:
+            depth -= short_opcode_info(*p).n_pop;
+            if (depth < 0)
+                return FALSE;
+            depth += short_opcode_info(*p).n_push;
+            break;
+        }
+    }
+    return FALSE;
+}
+
+/* Servo: the children of 'fd' whose calls may be inlined are created before the others,
+   those without calls first, so that their code is there for their callers (Q85) */
+static no_inline int create_inline_decls(JSContext *ctx, JSFunctionDef *fd)
+{
+    JSFunctionDef *fd1;
+    JSFunctionBytecode *b;
+    JSValue func_obj;
+    int with_calls, i, cpool_idx;
+
+    for (with_calls = 0; with_calls < 2 && !fd->inline_info->disabled; with_calls++) {
+        for (i = 0; i < fd->inline_decl_count; i++) {
+            fd1 = fd->inline_decls[i];
+            if (!fd1 || fd1->parent_cpool_idx < 0 || !may_be_inlinable(fd1, with_calls))
+                continue;
+            fd->inline_decls[i] = NULL;
+            cpool_idx = fd1->parent_cpool_idx;
+            fd1->script_source = fd->script_source; /* Servo (Q81) */
+            func_obj = js_create_function(ctx, fd1);
+            if (JS_IsException(func_obj))
+                return -1;
+            fd->cpool[cpool_idx] = func_obj;
+            b = JS_VALUE_GET_PTR(func_obj);
+            b->is_inlinable = js_is_inlinable(b);
+        }
+    }
+    js_free(ctx, fd->inline_decls);
+    fd->inline_decls = NULL;
+    fd->inline_decl_count = 0;
+    return 0;
+}
+
+/* Servo: whether a function from 's' up has a 'with' statement (Q85) */
+static BOOL inline_chain_has_with(JSFunctionDef *s)
+{
+    JSNameIndexEntry *e;
+    int i;
+
+    for (; s; s = s->parent) {
+        if (s->js_mode & JS_MODE_STRICT)
+            continue;
+        if (find_var_entry(s, JS_ATOM__with_, &e)) {
+            if (e)
+                return TRUE;
+            continue;
+        }
+        for (i = 0; i < s->var_count; i++) {
+            if (s->vars[i].var_name == JS_ATOM__with_)
+                return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/* Servo: the code of the function that the read 'p' of a variable of 's' gives, if it
+   is a function declaration or a constant whose calls can be inlined, else NULL;
+   '*pis_const' for a constant, whose read may throw before its initialization (Q85) */
+static JSFunctionBytecode *find_inline_callee(JSFunctionDef *s, const uint8_t *p,
+                                              BOOL *pis_const)
+{
+    JSFunctionDef *fd = s;
+    JSFunctionBytecode *b;
+    JSClosureVar *cv;
+    JSVarDef *vd;
+    JSValue val;
+    int idx = get_u16(p + 1);
+
+    switch (*p) {
+    case OP_get_loc:
+    case OP_get_loc_check:
+        break;
+    case OP_get_var_ref:
+    case OP_get_var_ref_check:
+        cv = &s->closure_var[idx];
+        for (fd = s->parent; fd && cv->closure_type == JS_CLOSURE_REF; fd = fd->parent)
+            cv = &fd->closure_var[cv->var_idx];
+        if (!fd || cv->closure_type != JS_CLOSURE_LOCAL)
+            return NULL;
+        idx = cv->var_idx;
+        break;
+    default:
+        return NULL;
+    }
+    vd = &fd->vars[idx];
+    if (vd->func_pool_idx < 0 ||
+        !(vd->var_kind == JS_VAR_FUNCTION_DECL ||
+          (vd->var_kind == JS_VAR_NORMAL && (vd->scope_level == 0 || vd->is_const))))
+        return NULL;
+    *pis_const = vd->is_const;
+    val = fd->cpool[vd->func_pool_idx];
+    if (JS_VALUE_GET_TAG(val) != JS_TAG_FUNCTION_BYTECODE)
+        return NULL;
+    b = JS_VALUE_GET_PTR(val);
+    return b->is_inlinable ? b : NULL;
+}
+
+/* Servo: the position of the call that consumes the value pushed before 'pos' in the
+   pass 1 code, if it is a plain call and the code up to it has no jump or scope, else
+   -1; its argument count in '*pargc' (Q85) */
+static int find_inline_call(const uint8_t *bc_buf, int bc_len, int pos, int *pargc)
+{
+    int end = min_int(bc_len, pos + INLINE_SCAN_MAX);
+    int depth = 0, op, n_pop;
+    const JSOpCode *oi;
+
+    while (pos < end) {
+        op = bc_buf[pos];
+        oi = &opcode_info[op];
+        switch (oi->fmt) {
+        case OP_FMT_label:
+        case OP_FMT_label_u16:
+        case OP_FMT_atom_label_u8:
+        case OP_FMT_atom_label_u16:
+            return -1;
+        default:
+            break;
+        }
+        switch (op) {
+        case OP_call:
+            if (get_u16(bc_buf + pos + 1) == depth) {
+                if (depth > INLINE_ARGS_MAX)
+                    return -1;
+                *pargc = depth;
+                return pos;
+            }
+            break;
+        case OP_enter_scope:
+        case OP_leave_scope:
+        case OP_scope_put_var_init:
+        case OP_eval:
+        case OP_apply_eval:
+        case OP_return:
+        case OP_return_undef:
+        case OP_return_async:
+        case OP_throw:
+        case OP_throw_error:
+        case OP_tail_call:
+        case OP_tail_call_method:
+            return -1;
+        default:
+            break;
+        }
+        n_pop = oi->n_pop;
+        if (oi->fmt == OP_FMT_npop || oi->fmt == OP_FMT_npop_u16)
+            n_pop += get_u16(bc_buf + pos + 1);
+        if (n_pop > depth)
+            return -1;
+        depth += oi->n_push - n_pop;
+        pos += oi->size;
+    }
+    return -1;
+}
+
+/* Servo: the state for inlining the calls of 's', whose variables are resolved, or NULL
+   if none can be. One per script, allocated when first needed (Q85) */
+static no_inline JSInlineState *inline_state_init(JSContext *ctx, JSFunctionDef *s)
+{
+    JSInlineInfo *ii = s->inline_info;
+    JSInlineState *st;
+    int i;
+
+    if (!ii || !ii->inlinable.size || ii->disabled)
+        return NULL;
+    st = ii->state;
+    if (!st) {
+        st = js_malloc_rt(ctx->rt, sizeof(*st));
+        if (!st)
+            return NULL;
+        ii->state = st;
+    }
+    st->count = 0;
+    for (i = 0; i < INLINE_ARGS_MAX; i++)
+        st->tmp[i] = -1;
+    return st;
+}
+
+/* Servo: if the read of a variable output at 'out_pos' is the callee of a call that can
+   be inlined, the read is taken out again and the call is remembered (Q85) */
+static no_inline void inline_call_start(JSFunctionDef *s, JSInlineState *st,
+                                        const uint8_t *bc_buf, int bc_len, int pos_next,
+                                        DynBuf *bc, int out_pos)
+{
+    JSInlineCall *ic;
+    JSFunctionBytecode *b;
+    int call_pos, argc;
+    BOOL is_const = FALSE;
+
+    if (dbuf_error(bc) || st->count >= INLINE_PENDING_MAX || s->inline_info->disabled ||
+        bc->size - out_pos != 3)
+        return;
+    b = find_inline_callee(s, bc->buf + out_pos, &is_const);
+    if (!b)
+        return;
+    call_pos = find_inline_call(bc_buf, bc_len, pos_next, &argc);
+    if (call_pos < 0 || inline_chain_has_with(s))
+        return;
+    ic = &st->calls[st->count++];
+    ic->b = b;
+    ic->call_pos = call_pos;
+    ic->argc = argc;
+    memcpy(ic->callee, bc->buf + out_pos, 3);
+    /* a function declaration is initialized before any code that sees it runs, a
+       constant may not be: its read stays, for the exception */
+    if (is_const && (bc->buf[out_pos] == OP_get_loc_check ||
+                     bc->buf[out_pos] == OP_get_var_ref_check))
+        dbuf_putc(bc, OP_drop);
+    else
+        bc->size = out_pos;
+    ic->out_pos = bc->size;
+}
+
+static int inline_n_pop(const uint8_t *p)
+{
+    const JSOpCode *oi = &opcode_info[*p];
+
+    if (oi->fmt == OP_FMT_npop || oi->fmt == OP_FMT_npop_u16)
+        return oi->n_pop + get_u16(p + 1);
+    return oi->n_pop;
+}
+
+/* Servo: the parameter that the instruction 'p' of an inlinable function reads, or -1
+   (Q85) */
+static int inline_param_read(const uint8_t *p)
+{
+    switch (*p) {
+    case OP_get_arg:
+        return get_u16(p + 1);
+#if SHORT_OPCODES
+    case OP_get_arg0:
+    case OP_get_arg1:
+    case OP_get_arg2:
+    case OP_get_arg3:
+        return *p - OP_get_arg0;
+#endif
+    default:
+        return -1;
+    }
+}
+
+/* Servo: whether an argument computed by the instruction 'p' alone can take the place
+   of its parameter: 2 for a constant, 1 for a variable read if nothing that can change
+   the variable runs before the function's reads of the parameter, 0 otherwise (Q85) */
+static int inline_arg_kind(const uint8_t *p)
+{
+    switch (*p) {
+    case OP_push_i32:
+    case OP_push_const:
+    case OP_push_atom_value:
+    case OP_push_bigint_i32:
+    case OP_undefined:
+    case OP_null:
+    case OP_push_true:
+    case OP_push_false:
+        return 2;
+    case OP_get_loc:
+    case OP_get_arg:
+    case OP_get_var_ref:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* Servo: emit 'op' of the inlined code, folding it with the int constants pushed just
+   before; 'consts' are the positions of the last instructions if they push one (Q85) */
+static void inline_emit_op(DynBuf *bc, int op, int *consts, int *n_consts)
+{
+    int64_t a, b, r;
+
+    if (*n_consts >= 1 && op == OP_not) {
+        a = (int32_t)get_u32(bc->buf + consts[*n_consts - 1] + 1);
+        put_u32(bc->buf + consts[*n_consts - 1] + 1, ~(int32_t)a);
+        return;
+    }
+    if (*n_consts >= 2) {
+        a = (int32_t)get_u32(bc->buf + consts[*n_consts - 2] + 1);
+        b = (int32_t)get_u32(bc->buf + consts[*n_consts - 1] + 1);
+        switch (op) {
+        case OP_add: r = a + b; break;
+        case OP_sub: r = a - b; break;
+        case OP_shl: r = (int32_t)((uint32_t)a << (b & 31)); break;
+        case OP_sar: r = (int32_t)a >> (b & 31); break;
+        case OP_shr: r = (uint32_t)a >> (b & 31); break;
+        case OP_and: r = a & b; break;
+        case OP_or: r = a | b; break;
+        case OP_xor: r = a ^ b; break;
+        default: goto no_fold;
+        }
+        if (r == (int32_t)r) {
+            bc->size = consts[*n_consts - 2];
+            *n_consts -= 2;
+            consts[(*n_consts)++] = bc->size;
+            dbuf_putc(bc, OP_push_i32);
+            dbuf_put_u32(bc, (int32_t)r);
+            return;
+        }
+    }
+ no_fold:
+    *n_consts = 0;
+    dbuf_putc(bc, op);
+}
+
+static void inline_emit_i32(DynBuf *bc, int32_t v, int *consts, int *n_consts)
+{
+    if (*n_consts == 2) {
+        consts[0] = consts[1];
+        *n_consts = 1;
+    }
+    consts[(*n_consts)++] = bc->size;
+    dbuf_putc(bc, OP_push_i32);
+    dbuf_put_u32(bc, v);
+}
+
+/* Servo: the code of the function in place of the call remembered by
+   inline_call_start(), or, if the code of its arguments is not as expected, the
+   callee's read and the call (Q85) */
+static no_inline void inline_call_end(JSContext *ctx, JSFunctionDef *s, JSInlineState *st,
+                                      DynBuf *bc)
+{
+    JSInlineCall *ic = &st->calls[--st->count];
+    JSFunctionBytecode *b = ic->b;
+    int insn[INLINE_INSNS_MAX], n_insn = 0;
+    int arg_insn[INLINE_ARGS_MAX]; /* the instruction computing each argument, or -1 */
+    uint8_t subst[INLINE_ARGS_MAX][5]; /* the instruction replacing each parameter */
+    BOOL is_subst[INLINE_ARGS_MAX];
+    int reads[INLINE_ARGS_MAX]; /* of each parameter by the function */
+    uint32_t late = 0; /* the parameters read after an instruction that can call user code */
+    BOOL can_call = FALSE;
+    int consts[2], n_consts = 0;
+    int argc = ic->argc, m = min_int(argc, b->arg_count);
+    int pos, i, j, k, need, op, len, n_tmp, n_stack;
+    const uint8_t *p, *end, *body;
+
+    /* after a failed write, the code may end in the middle of an instruction */
+    if (dbuf_error(bc))
+        return;
+    /* the instructions of the arguments: no jump and no label */
+    for (pos = ic->out_pos; pos < bc->size; pos += opcode_info[bc->buf[pos]].size) {
+        op = bc->buf[pos];
+        if (n_insn == INLINE_INSNS_MAX || op == OP_label ||
+            opcode_info[op].fmt == OP_FMT_label || opcode_info[op].fmt == OP_FMT_label_u16)
+            goto fail;
+        insn[n_insn++] = pos;
+    }
+    /* walking back, the instruction that computes each argument alone, if any */
+    i = n_insn;
+    for (k = argc; k-- > 0;) {
+        int single = -1, count = 0;
+        need = 1;
+        do {
+            if (i == 0)
+                goto fail;
+            p = bc->buf + insn[--i];
+            if (*p != OP_line_num) {
+                single = i;
+                count++;
+            }
+            need += inline_n_pop(p) - opcode_info[*p].n_push;
+            if (need < 0)
+                goto fail;
+        } while (need > 0);
+        if (k < INLINE_ARGS_MAX)
+            arg_insn[k] = count == 1 ? single : -1;
+    }
+    /* the reads of the parameters, and which come after an instruction that can call
+       user code */
+    memset(reads, 0, sizeof(reads));
+    p = b->byte_code_buf;
+    for (end = p + b->byte_code_len; p < end; p += short_opcode_info(*p).size) {
+        k = inline_param_read(p);
+        if (k >= 0) {
+            reads[k]++;
+            if (can_call)
+                late |= 1 << k;
+        } else if (inline_op_kind(*p) == INLINE_OP_CALLS) {
+            can_call = TRUE;
+        }
+    }
+    /* constants take the place of their parameters, and variable reads if all the
+       arguments after them are constants or reads and the function reads the parameter
+       only before any instruction that can call user code: no code that could change
+       the variable runs from the read to its uses */
+    for (j = 0; j < m; j++) {
+        is_subst[j] = FALSE;
+        if (arg_insn[j] < 0)
+            continue;
+        p = bc->buf + insn[arg_insn[j]];
+        k = inline_arg_kind(p);
+        /* the temporary variables of calls inlined in the arguments are reused */
+        if (*p == OP_get_loc) {
+            for (i = 0; i < INLINE_ARGS_MAX; i++) {
+                if (st->tmp[i] == get_u16(p + 1))
+                    k = 0;
+            }
+        }
+        if (k == 1 && (late >> j) & 1)
+            k = 0;
+        if (k == 1) {
+            for (i = j + 1; i < argc; i++) {
+                if (i >= INLINE_ARGS_MAX || arg_insn[i] < 0)
+                    break;
+                op = bc->buf[insn[arg_insn[i]]];
+                if (!inline_arg_kind(bc->buf + insn[arg_insn[i]]) &&
+                    op != OP_get_loc_check && op != OP_get_var_ref_check)
+                    break;
+            }
+            if (i < argc)
+                k = 0;
+        }
+        if (k) {
+            is_subst[j] = TRUE;
+            memcpy(subst[j], bc->buf + insn[arg_insn[j]], opcode_info[bc->buf[insn[arg_insn[j]]]].size);
+        }
+    }
+    /* the other arguments below 'n_stack' stay on the stack: the code of the function,
+       from 'body' on, finds them where its first instructions would read them */
+    body = b->byte_code_buf;
+    for (n_stack = 0; n_stack < m; n_stack++) {
+        if (is_subst[n_stack])
+            continue;
+        if (inline_param_read(body) != n_stack || reads[n_stack] != 1)
+            break;
+        body += short_opcode_info(*body).size;
+    }
+    /* those above it go to temporary variables, or are dropped if not read */
+    n_tmp = 0;
+    for (j = n_stack; j < m; j++) {
+        if (!is_subst[j] && reads[j] && st->tmp[j] < 0)
+            n_tmp++;
+    }
+    if (s->var_count + n_tmp >= JS_MAX_LOCAL_VARS)
+        goto fail;
+    for (j = n_stack; j < m; j++) {
+        if (!is_subst[j] && reads[j] && st->tmp[j] < 0) {
+            st->tmp[j] = add_var(ctx, s, JS_ATOM_NULL);
+            if (st->tmp[j] < 0) {
+                dbuf_set_error(bc);
+                return;
+            }
+        }
+    }
+    /* the substituted arguments are removed, from the last */
+    for (j = m; j-- > 0;) {
+        if (is_subst[j]) {
+            pos = insn[arg_insn[j]];
+            len = opcode_info[bc->buf[pos]].size;
+            memmove(bc->buf + pos, bc->buf + pos + len, bc->size - pos - len);
+            bc->size -= len;
+        }
+    }
+    for (j = argc; j > m; j--)
+        dbuf_putc(bc, OP_drop);
+    for (j = m; j-- > n_stack;) {
+        if (is_subst[j])
+            continue;
+        if (reads[j]) {
+            dbuf_putc(bc, OP_put_loc);
+            dbuf_put_u16(bc, st->tmp[j]);
+        } else {
+            dbuf_putc(bc, OP_drop);
+        }
+    }
+    p = body;
+    for (end = b->byte_code_buf + b->byte_code_len; p < end; p += short_opcode_info(op).size) {
+        op = *p;
+        switch (op) {
+        case OP_get_arg:
+#if SHORT_OPCODES
+        case OP_get_arg0:
+        case OP_get_arg1:
+        case OP_get_arg2:
+        case OP_get_arg3:
+#endif
+            k = inline_param_read(p);
+            if (k >= m) {
+                n_consts = 0;
+                dbuf_putc(bc, OP_undefined);
+            } else if (!is_subst[k]) {
+                n_consts = 0;
+                dbuf_putc(bc, OP_get_loc);
+                dbuf_put_u16(bc, st->tmp[k]);
+            } else if (subst[k][0] == OP_push_i32) {
+                inline_emit_i32(bc, get_u32(subst[k] + 1), consts, &n_consts);
+            } else {
+                n_consts = 0;
+                len = opcode_info[subst[k][0]].size;
+                dbuf_put(bc, subst[k], len);
+                if (subst[k][0] == OP_push_atom_value)
+                    JS_DupAtom(ctx, get_u32(subst[k] + 1));
+            }
+            break;
+        case OP_push_i32:
+            inline_emit_i32(bc, get_u32(p + 1), consts, &n_consts);
+            break;
+        case OP_push_atom_value:
+            n_consts = 0;
+            dbuf_putc(bc, op);
+            dbuf_put_u32(bc, JS_DupAtom(ctx, get_u32(p + 1)));
+            break;
+#if SHORT_OPCODES
+        case OP_push_minus1:
+        case OP_push_0:
+        case OP_push_1:
+        case OP_push_2:
+        case OP_push_3:
+        case OP_push_4:
+        case OP_push_5:
+        case OP_push_6:
+        case OP_push_7:
+            inline_emit_i32(bc, op - OP_push_0, consts, &n_consts);
+            break;
+        case OP_push_i8:
+            inline_emit_i32(bc, (int8_t)p[1], consts, &n_consts);
+            break;
+        case OP_push_i16:
+            inline_emit_i32(bc, (int16_t)get_u16(p + 1), consts, &n_consts);
+            break;
+        case OP_push_empty_string:
+            n_consts = 0;
+            dbuf_putc(bc, OP_push_atom_value);
+            dbuf_put_u32(bc, JS_DupAtom(ctx, JS_ATOM_empty_string));
+            break;
+        case OP_is_undefined:
+            n_consts = 0;
+            dbuf_putc(bc, OP_undefined);
+            dbuf_putc(bc, OP_strict_eq);
+            break;
+        case OP_is_null:
+            n_consts = 0;
+            dbuf_putc(bc, OP_null);
+            dbuf_putc(bc, OP_strict_eq);
+            break;
+        case OP_typeof_is_undefined:
+        case OP_typeof_is_function:
+            n_consts = 0;
+            dbuf_putc(bc, OP_typeof);
+            dbuf_putc(bc, OP_push_atom_value);
+            dbuf_put_u32(bc, JS_DupAtom(ctx, op == OP_typeof_is_undefined ?
+                                        JS_ATOM_undefined : JS_ATOM_function));
+            dbuf_putc(bc, OP_strict_eq);
+            break;
+#endif
+        case OP_return:
+            break;
+        case OP_return_undef:
+            n_consts = 0;
+            dbuf_putc(bc, OP_undefined);
+            break;
+        default:
+            inline_emit_op(bc, op, consts, &n_consts);
+            break;
+        }
+    }
+    /* the temporary variables keep no value, also across a yield or an await */
+    for (j = n_stack; j < m; j++) {
+        if (!is_subst[j] && reads[j]) {
+            dbuf_putc(bc, OP_set_loc_uninitialized);
+            dbuf_put_u16(bc, st->tmp[j]);
+        }
+    }
+    for (j = 0; j < m; j++) {
+        if (is_subst[j] && subst[j][0] == OP_push_atom_value)
+            JS_FreeAtom(ctx, get_u32(subst[j] + 1));
+    }
+    return;
+ fail:
+    len = sizeof(ic->callee);
+    if (dbuf_claim(bc, len)) {
+        dbuf_set_error(bc);
+        return;
+    }
+    for (pos = ic->out_pos; pos < bc->size; pos += opcode_info[bc->buf[pos]].size) {
+        if (bc->buf[pos] == OP_label)
+            s->label_slots[get_u32(bc->buf + pos + 1)].pos2 += len;
+    }
+    memmove(bc->buf + ic->out_pos + len, bc->buf + ic->out_pos, bc->size - ic->out_pos);
+    memcpy(bc->buf + ic->out_pos, ic->callee, len);
+    bc->size += len;
+    dbuf_putc(bc, OP_call);
+    dbuf_put_u16(bc, argc);
+}
+
+#else /* CONFIG_NO_CALL_INLINING */
+
+static void note_inline_decl(JSParseState *s, JSFunctionDef *fd, int func_type)
+{
+}
+
+static void note_const_function(JSParseState *s, JSAtom name, int pos)
+{
+}
+
+#endif /* CONFIG_NO_CALL_INLINING */
+
 /* convert global variable accesses to local variables or closure
    variables when necessary */
 static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
@@ -37481,6 +38449,9 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
     cc.bc_buf = bc_buf = s->byte_code.buf;
     cc.bc_len = bc_len = s->byte_code.size;
     js_dbuf_bytecode_init(ctx, &bc_out);
+#ifndef CONFIG_NO_CALL_INLINING
+    s->inline_state = inline_state_init(ctx, s); /* Servo (Q85) */
+#endif
 
     /* first pass for runtime checks (must be done before the
        variables are created) */
@@ -37554,8 +38525,16 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
         case OP_scope_put_var_init:
             var_name = get_u32(bc_buf + pos + 1);
             scope = get_u16(bc_buf + pos + 5);
+            idx = bc_out.size;
             pos_next = resolve_scope_var(ctx, s, var_name, scope, op, &bc_out,
                                          NULL, NULL, pos_next);
+#ifndef CONFIG_NO_CALL_INLINING
+            /* Servo (Q85) */
+            if (s->inline_state && op == OP_scope_get_var &&
+                atom_set_has(&s->inline_info->inlinable, var_name) &&
+                !atom_set_has(&s->inline_info->assigned, var_name))
+                inline_call_start(s, s->inline_state, bc_buf, bc_len, pos_next, &bc_out, idx);
+#endif
             JS_FreeAtom(ctx, var_name);
             break;
         case OP_scope_make_ref:
@@ -37799,12 +38778,26 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
             dbuf_putc(&bc_out, OP_get_array_el);
             break;
 
+#ifndef CONFIG_NO_CALL_INLINING
+        case OP_call: /* Servo (Q85) */
+            if (s->inline_state && s->inline_state->count &&
+                s->inline_state->calls[s->inline_state->count - 1].call_pos == pos) {
+                inline_call_end(ctx, s, s->inline_state, &bc_out);
+                break;
+            }
+            goto no_change;
+#endif
+
         default:
         no_change:
             dbuf_put(&bc_out, bc_buf + pos, len);
             break;
         }
     }
+#ifndef CONFIG_NO_CALL_INLINING
+    assert(!s->inline_state || s->inline_state->count == 0);
+    s->inline_state = NULL;
+#endif
 
     /* set the new byte code */
     dbuf_free(&s->byte_code);
@@ -39424,6 +40417,12 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
             goto fail;
     } 
 
+#ifndef CONFIG_NO_CALL_INLINING
+    /* Servo (Q85) */
+    if (fd->inline_decls && create_inline_decls(ctx, fd))
+        goto fail;
+#endif
+
     /* first create all the child functions */
     list_for_each_safe(el, el1, &fd->child_list) {
         JSFunctionDef *fd1;
@@ -40271,6 +41270,7 @@ static __exception int js_parse_function_decl2(JSParseState *s,
                 emit_op(s, OP_scope_get_var);
                 emit_atom(s, vd->var_name);
                 emit_u16(s, fd->scope_level);
+                note_assigned_name(s, vd->var_name); /* Servo (Q85) */
                 emit_op(s, OP_scope_put_var);
                 emit_atom(s, vd->var_name);
                 emit_u16(s, 0);
@@ -40378,6 +41378,8 @@ static __exception int js_parse_function_decl2(JSParseState *s,
         /* the real object will be set at the end of the compilation */
         idx = cpool_add(s, JS_NULL);
         fd->parent_cpool_idx = idx;
+        if (fd->inline_info)
+            note_inline_decl(s, fd, func_type); /* Servo (Q85) */
 
         if (is_expr) {
             /* for constructors, no code needs to be generated here */
@@ -40396,6 +41398,7 @@ static __exception int js_parse_function_decl2(JSParseState *s,
             emit_op(s, OP_fclosure);
             emit_u32(s, idx);
             if (create_func_var) {
+                note_assigned_name(s, func_name); /* Servo (Q85) */
                 if (s->cur_func->is_global_var) {
                     JSGlobalVar *hf;
                     /* the global variable must be defined at the start of the
@@ -40669,6 +41672,11 @@ static JSValue js_eval_internal1(JSContext *ctx, JSParseState *s, JSValueConst t
     }
     fd->js_mode = js_mode;
     fd->func_name = JS_DupAtom(ctx, JS_ATOM__eval_);
+#ifndef CONFIG_NO_CALL_INLINING
+    /* Servo: no call is inlined while a debugger is active (Q85) */
+    if (ctx->rt->call_inlining && !js_debugger_active(ctx->rt))
+        fd->inline_info = &s->inline_info;
+#endif
     if (b) {
         if (add_closure_variables(ctx, fd, b, scope_idx))
             goto fail;
@@ -40725,6 +41733,7 @@ static JSValue js_eval_internal1(JSContext *ctx, JSParseState *s, JSValueConst t
 
     /* create the function object and all the enclosed functions */
     fun_obj = js_create_function(ctx, fd);
+    js_free_inline_info(ctx->rt, &s->inline_info); /* Servo (Q85) */
     free_line_col_index(&s->get_line_col_cache); /* Servo (Q61) */
     js_free_script_source(ctx->rt, s->script_source); /* Servo (Q81) */
     s->script_source = NULL;
@@ -40795,6 +41804,7 @@ static JSValue js_eval_internal1(JSContext *ctx, JSParseState *s, JSValueConst t
     }
     return ret_val;
  fail1:
+    js_free_inline_info(ctx->rt, &s->inline_info); /* Servo (Q85) */
     free_line_col_index(&s->get_line_col_cache); /* Servo (Q61) */
     js_free_script_source(ctx->rt, s->script_source); /* Servo (Q81) */
 #ifdef CONFIG_DEBUGGER
