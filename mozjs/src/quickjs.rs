@@ -272,6 +272,31 @@ pub fn obj_usage() -> (usize, usize) {
     }
 }
 
+/// Turns the compiler's inlining of calls to small functions (patch Q85) on or off for the runtime
+/// of `cx`. A runtime starts with it on, or off with `QJS_CALL_INLINING=0`, as do the compilations
+/// of frontend contexts created on a thread without a runtime. Code compiled for `cx` from then on
+/// follows it, also when it is compiled in a runtime of its own: stencils of modules and of scripts
+/// compiled outside a realm, and frontend contexts created on `cx`'s thread from then on.
+///
+/// The bytecode keeps the decision: code compiled with inlining on keeps its inlined calls when the
+/// switch is turned off. An embedder that caches bytecode or stencils must key the cache on the
+/// switch (`call_inlining`).
+///
+/// # Safety
+/// `cx` must be the live context of the calling thread.
+pub unsafe fn set_call_inlining(cx: *mut crate::jsapi::JSContext, enabled: bool) {
+    crate::engine::set_call_inlining(cx, enabled)
+}
+
+/// Whether the compiler inlines calls to small functions for the runtime of `cx`
+/// (`set_call_inlining`), for the key of a cache of bytecode or stencils.
+///
+/// # Safety
+/// `cx` must be the live context of the calling thread.
+pub unsafe fn call_inlining(cx: *mut crate::jsapi::JSContext) -> bool {
+    crate::engine::call_inlining(cx)
+}
+
 /// Encodes a stencil like `EncodeStencil_C`, but without the script's text (patch Q81), only its
 /// length: the encoding can then only be decoded by `decode_stencil_with_source`, given the same
 /// text. For an embedder that has the script's text when it decodes, such as a cache whose entries

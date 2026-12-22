@@ -36,6 +36,7 @@ pub(crate) unsafe fn JS_NewContext(
         return ptr::null_mut();
     }
     super::verify::install(rt);
+    CompileSwitches::initial().apply(rt);
     q::JS_SetContextFinalizer(rt, Some(super::context_finalized));
     q::JS_SetScriptHostDataFinalizer(rt, Some(super::stencil::release_delazifications));
     let base_ctx = q::JS_NewContext(rt);
@@ -240,6 +241,52 @@ fn append_memory_stats_at(cx: &Cx, phase: &str) {
 
 pub(crate) unsafe fn JS_GetRuntime(cx: *mut root::JSContext) -> *mut root::JSRuntime {
     Cx::from_raw(cx).rt as *mut root::JSRuntime
+}
+
+pub(crate) unsafe fn set_call_inlining(cx: *mut root::JSContext, enabled: bool) {
+    q::JS_SetCallInlining(Cx::from_raw(cx).rt, enabled as c_int);
+}
+
+pub(crate) unsafe fn call_inlining(cx: *mut root::JSContext) -> bool {
+    q::JS_GetCallInlining(Cx::from_raw(cx).rt) != 0
+}
+
+/// The compiler's switches of a runtime, which a compilation in a runtime of its own copies from
+/// the runtime it compiles for (`stencil.rs`). The bytecode keeps what they decided.
+#[derive(Clone, Copy)]
+pub(crate) struct CompileSwitches {
+    call_inlining: bool,
+}
+
+impl CompileSwitches {
+    /// Those a new runtime starts with: QuickJS's defaults, except that `QJS_CALL_INLINING=0`
+    /// turns the inlining of calls (patch Q85) off, for comparisons. Bytecode compiled with
+    /// inlining on keeps its inlined calls when the switch changes: a cache of bytecode or
+    /// stencils needs the switch in its key.
+    pub(crate) fn initial() -> Self {
+        static CALL_INLINING_OFF: OnceLock<bool> = OnceLock::new();
+        let off = *CALL_INLINING_OFF
+            .get_or_init(|| std::env::var_os("QJS_CALL_INLINING").is_some_and(|v| v == "0"));
+        CompileSwitches {
+            call_inlining: !off,
+        }
+    }
+
+    pub(crate) unsafe fn of(rt: *mut q::JSRuntime) -> Self {
+        CompileSwitches {
+            call_inlining: q::JS_GetCallInlining(rt) != 0,
+        }
+    }
+
+    /// Those of the calling thread's runtime, or on a thread without one, a new runtime's.
+    pub(crate) fn current() -> Self {
+        // SAFETY: the runtime of the calling thread is live.
+        super::try_current().map_or_else(Self::initial, |cx| unsafe { Self::of(cx.rt) })
+    }
+
+    pub(crate) unsafe fn apply(self, rt: *mut q::JSRuntime) {
+        q::JS_SetCallInlining(rt, self.call_inlining as c_int);
+    }
 }
 
 pub(crate) unsafe fn JS_SetGCParameter(

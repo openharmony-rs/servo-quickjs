@@ -7,8 +7,11 @@
 //! A stencil is a classic script or a JavaScript module compiled to QuickJS bytecode, which any
 //! runtime can instantiate (patch Q50 for scripts and Q58 for modules; both are written and read
 //! by `JS_WriteObject`'s bytecode support). A frontend context compiles with a QuickJS runtime of
-//! its own, created and freed by each compilation, so that it can compile on any thread. When
-//! compiling fails, the frontend context keeps the source, and
+//! its own, created and freed by each compilation, so that it can compile on any thread; that
+//! runtime takes the compiler's switches (`CompileSwitches`) of the runtime of the thread that
+//! created the frontend context, or of the context compiling with it, or those a new runtime
+//! starts with if that thread has none. When compiling fails, the frontend context keeps the
+//! source, and
 //! `ConvertFrontendErrorsToRuntimeErrors` compiles it again in the caller's runtime, which throws
 //! the error a compilation there would have thrown.
 //!
@@ -32,7 +35,7 @@ use servo_quickjs as q;
 
 use super::eval::{eval, options, source_buffer, CompileOptions};
 use super::exception::throw_error;
-use super::Cx;
+use super::{CompileSwitches, Cx};
 use crate::sys::jsapi as root;
 
 /// The kind of code a stencil holds, so that instantiating it with the matching entry point
@@ -56,6 +59,9 @@ struct Stencil {
     /// The script's text, which the bytecode's functions refer to for `toString` (patch Q81) and
     /// debuggers are told about. A stencil decoded without it gets functions without source.
     source: Option<ScriptSource>,
+    /// The compiler's switches the code was compiled with, for compiling it again from the source;
+    /// unknown for a decoded stencil, which has bytecode.
+    switches: Option<CompileSwitches>,
 }
 
 struct LiveCode {
@@ -81,6 +87,7 @@ impl Stencil {
         kind: StencilKind,
         muted_errors: bool,
         source: Option<ScriptSource>,
+        switches: Option<CompileSwitches>,
     ) -> Stencil {
         Stencil {
             refs: AtomicUsize::new(1),
@@ -89,6 +96,7 @@ impl Stencil {
             kind,
             muted_errors,
             source,
+            switches,
         }
     }
 
@@ -187,7 +195,8 @@ impl Stencil {
                 root::JSExnType::JSEXN_INTERNALERR,
                 "stencil without bytecode or source".to_owned(),
             ))?;
-            let bytecode = compile(0, &source.url, &source.buffer, self.kind)?;
+            let switches = self.switches.unwrap_or_else(CompileSwitches::current);
+            let bytecode = compile(0, switches, &source.url, &source.buffer, self.kind)?;
             return Ok(self
                 .bytecode
                 .get_or_init(|| Bytecode::Owned(bytecode))
@@ -379,11 +388,13 @@ struct Delazifications {
 }
 
 /// What a `JS::FrontendContext*` points to.
-#[derive(Default)]
 struct FrontendContext {
     /// The stack a compilation may use, from `SetNativeStackQuota`, measured from where the
     /// compilation starts; QuickJS's default if 0.
     stack_quota: usize,
+    /// The compiler's switches of the runtime of the thread that created it, or of the context
+    /// compiling with it; a new runtime's if there was none.
+    switches: CompileSwitches,
     /// The script that failed to compile last.
     failed: Option<FailedCompilation>,
 }
@@ -400,7 +411,11 @@ struct FailedCompilation {
 }
 
 pub(crate) unsafe fn NewFrontendContext() -> *mut root::JS::FrontendContext {
-    Box::into_raw(Box::<FrontendContext>::default()) as *mut root::JS::FrontendContext
+    Box::into_raw(Box::new(FrontendContext {
+        stack_quota: 0,
+        switches: CompileSwitches::current(),
+        failed: None,
+    })) as *mut root::JS::FrontendContext
 }
 
 pub(crate) unsafe fn DestroyFrontendContext(fc: *mut root::JS::FrontendContext) {
@@ -484,12 +499,19 @@ unsafe fn compile_utf8_to_stencil(
     let options = self::options(options);
     let source = source_buffer(options.base.lineno, units, len);
     fc.failed = None;
-    match compile(fc.stack_quota, &options.filename, &source, kind) {
+    match compile(
+        fc.stack_quota,
+        fc.switches,
+        &options.filename,
+        &source,
+        kind,
+    ) {
         Ok(bytecode) => Box::into_raw(Box::new(Stencil::new(
             Some(Bytecode::Owned(bytecode)),
             kind,
             options.base._base.mutedErrors_,
             Some(script_source(options, source)),
+            Some(fc.switches),
         ))) as *mut root::JS::Stencil,
         Err(error) => {
             fc.failed = Some(FailedCompilation {
@@ -619,6 +641,7 @@ unsafe fn compile_with_context(
         };
     }
     let fc = NewFrontendContext();
+    (*(fc as *mut FrontendContext)).switches = CompileSwitches::of(Cx::from_raw(cx).rt);
     let stencil = compile_utf8_to_stencil(fc, options, units, len, kind);
     if stencil.is_null() {
         ConvertFrontendErrorsToRuntimeErrors(cx, fc, options);
@@ -675,6 +698,7 @@ unsafe fn compile_live(
         kind,
         options.base._base.mutedErrors_,
         Some(script_source(options, source)),
+        Some(CompileSwitches::of(cx.rt)),
     )));
     *(*stencil).lock_live() = Some(LiveCode {
         rt: cx.rt,
@@ -689,12 +713,14 @@ unsafe fn compile_live(
 }
 
 /// Compiles `source` in a runtime of its own, on the calling thread, to the bytecode of a global
-/// script or module, or to the type and message of the error compiling threw.
+/// script or module, or to the type and message of the error compiling threw. The runtime takes
+/// `switches`, those of the runtime the code is compiled for.
 ///
 /// # Safety
 /// `source` ends with a NUL (`source_buffer`).
 unsafe fn compile(
     stack_quota: usize,
+    switches: CompileSwitches,
     filename: &CStr,
     source: &[u8],
     kind: StencilKind,
@@ -709,6 +735,7 @@ unsafe fn compile(
     if rt.is_null() {
         return Err(out_of_memory());
     }
+    switches.apply(rt);
     let ctx = q::JS_NewContext(rt);
     let result = if ctx.is_null() {
         Err(out_of_memory())
@@ -1042,6 +1069,7 @@ unsafe fn decode(
         kind,
         flags & FLAG_MUTED_ERRORS != 0,
         source,
+        None,
     ))
 }
 
