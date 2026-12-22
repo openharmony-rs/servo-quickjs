@@ -18,6 +18,11 @@ use crate::jsapi::JSObject;
 
 pub use servo_quickjs as sys;
 
+/// The heap size in MiB below which the runtime of a page collects no cycles during its start-up,
+/// for `JSGC_ALLOCATION_THRESHOLD` (Q76). The embedder sets it only for runtimes whose pages it
+/// hints with `JS_MaybeGC` after their load.
+pub const GC_STARTUP_FLOOR_MIB: u32 = 48;
+
 /// Creates a DOM stub in the current realm and gives it ownership of the DOM node.
 ///
 /// # Safety
@@ -265,6 +270,146 @@ pub fn obj_usage() -> (usize, usize) {
         Some(cx) => unsafe { crate::engine::obj_usage(cx) },
         None => (0, 0),
     }
+}
+
+/// Turns the compiler's inlining of calls to small functions (patch Q85) on or off for the runtime
+/// of `cx`. A runtime starts with it on, or off with `QJS_CALL_INLINING=0`, as do the compilations
+/// of frontend contexts created on a thread without a runtime. Code compiled for `cx` from then on
+/// follows it, also when it is compiled in a runtime of its own: stencils of modules and of scripts
+/// compiled outside a realm, and frontend contexts created on `cx`'s thread from then on.
+///
+/// The bytecode keeps the decision: code compiled with inlining on keeps its inlined calls when the
+/// switch is turned off. An embedder that caches bytecode or stencils must key the cache on the
+/// switch (`call_inlining`).
+///
+/// # Safety
+/// `cx` must be the live context of the calling thread.
+pub unsafe fn set_call_inlining(cx: *mut crate::jsapi::JSContext, enabled: bool) {
+    crate::engine::set_call_inlining(cx, enabled)
+}
+
+/// Whether the compiler inlines calls to small functions for the runtime of `cx`
+/// (`set_call_inlining`), for the key of a cache of bytecode or stencils.
+///
+/// # Safety
+/// `cx` must be the live context of the calling thread.
+pub unsafe fn call_inlining(cx: *mut crate::jsapi::JSContext) -> bool {
+    crate::engine::call_inlining(cx)
+}
+
+/// Turns the native kernels (patch Q86) on or off for the runtime of `cx`. A runtime starts with
+/// them off, or on with `QJS_NATIVE_KERNELS=1`, as do the compilations of frontend contexts created
+/// on a thread without a runtime. Code compiled for `cx` from then on follows it, also when it is
+/// compiled in a runtime of its own: stencils of modules and of scripts compiled outside a realm,
+/// and frontend contexts created on `cx`'s thread from then on.
+///
+/// The kernel is matched when a function is compiled, and the bytecode keeps the match; it runs
+/// only while the switch is on. So code compiled with the kernels off, or read from bytecode
+/// written then, never runs one, and code compiled with them on runs its bytecode while they are
+/// off. An embedder that caches bytecode or stencils must key the cache on the switch
+/// (`native_kernels`).
+///
+/// The match is made on the library's code as call inlining (patch Q85) compiles it: with
+/// inlining off (`set_call_inlining`, `QJS_CALL_INLINING=0`) no kernel runs. It stops, silently,
+/// when the library's code, the output of the bundler or minifier, or the code that inlining
+/// produces changes: an embedder that relies on a kernel tests in a release check, on the pages it
+/// serves, that `native_kernel_runs` grows.
+///
+/// # Safety
+/// `cx` must be the live context of the calling thread.
+pub unsafe fn set_native_kernels(cx: *mut crate::jsapi::JSContext, enabled: bool) {
+    crate::engine::set_native_kernels(cx, enabled)
+}
+
+/// Whether the native kernels are on for the runtime of `cx` (`set_native_kernels`), for the key
+/// of a cache of bytecode or stencils.
+///
+/// # Safety
+/// `cx` must be the live context of the calling thread.
+pub unsafe fn native_kernels(cx: *mut crate::jsapi::JSContext) -> bool {
+    crate::engine::native_kernels(cx)
+}
+
+/// How many times a native kernel (patch Q86) ran instead of the bytecode in the runtime of `cx`,
+/// for testing the switch end to end, and that a kernel still applies (`set_native_kernels`).
+///
+/// # Safety
+/// `cx` must be the live context of the calling thread.
+pub unsafe fn native_kernel_runs(cx: *mut crate::jsapi::JSContext) -> u64 {
+    crate::engine::native_kernel_runs(cx)
+}
+
+/// Encodes a stencil like `EncodeStencil_C`, but without the script's text (patch Q81), only its
+/// length: the encoding can then only be decoded by `decode_stencil_with_source`, given the same
+/// text. For an embedder that has the script's text when it decodes, such as a cache whose entries
+/// are validated against the script's body.
+///
+/// # Safety
+/// As `EncodeStencil_C`: `stencil` must be live, and `cx` the calling thread's context or null,
+/// as on a thread without a runtime (`EncodeStencilOffThread_C`); on success the caller frees
+/// `*out_data` with `FreeTranscodeBuffer`.
+pub unsafe fn encode_stencil_without_source(
+    cx: *mut crate::jsapi::JSContext,
+    stencil: *mut crate::jsapi::JS::Stencil,
+    out_data: *mut *mut u8,
+    out_len: *mut usize,
+) -> crate::jsapi::JS::TranscodeResult {
+    crate::engine::encode_stencil(cx, stencil, true, out_data, out_len)
+}
+
+/// Decodes what `encode_stencil_without_source` (or `EncodeStencil_C`) encoded, given the
+/// script's text, which must be the text the stencil was compiled from. Only its length is
+/// checked (`Failure_BadDecode` if it is not the encoded text's): with any other text of that
+/// length the functions' `toString` returns parts of it, so the caller makes sure it is the
+/// same text, as a cache that checks a hash of the script's body does.
+///
+/// # Safety
+/// As `DecodeStencil_C`.
+pub unsafe fn decode_stencil_with_source(
+    cx: *mut crate::jsapi::JSContext,
+    options: *const crate::jsapi::JS::ReadOnlyCompileOptions,
+    data: *const u8,
+    len: usize,
+    source: &str,
+    out_stencil: *mut *mut crate::jsapi::JS::Stencil,
+) -> crate::jsapi::JS::TranscodeResult {
+    crate::engine::decode_stencil_with_text(
+        cx,
+        options,
+        data,
+        len,
+        Some(source.as_bytes()),
+        false,
+        out_stencil,
+    )
+}
+
+/// Decodes like `DecodeStencil_C`, or like `decode_stencil_with_source` when given the script's
+/// text, without copying the bytecode: the stencil reads it from `data` when it is instantiated
+/// or encoded. A collection of delazifications started on the stencil copies it first, so that
+/// the reference the collection holds, which `FinishCollectingDelazifications` hands out, never
+/// reads `data`.
+///
+/// # Safety
+/// As `DecodeStencil_C`, and the caller keeps the `len` bytes at `data` alive and unchanged until
+/// it releases the stencil: the reference this returns and any it adds with `StencilAddRef`.
+pub unsafe fn decode_stencil_borrowing(
+    cx: *mut crate::jsapi::JSContext,
+    options: *const crate::jsapi::JS::ReadOnlyCompileOptions,
+    data: *const u8,
+    len: usize,
+    source: Option<&str>,
+    out_stencil: *mut *mut crate::jsapi::JS::Stencil,
+) -> crate::jsapi::JS::TranscodeResult {
+    crate::engine::decode_stencil_with_text(
+        cx,
+        options,
+        data,
+        len,
+        source.map(str::as_bytes),
+        true,
+        out_stencil,
+    )
 }
 
 /// The live JSObject and DOM stub counts and byte sizes, in the order

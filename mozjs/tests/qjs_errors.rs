@@ -47,8 +47,19 @@ fn eval_in(
     file: &CStr,
     source: &str,
 ) -> Result<JSVal, ()> {
+    eval_at(cx, global, file, 1, source)
+}
+
+/// Evaluates `source` as starting at line `line` of `file`.
+fn eval_at(
+    cx: &mut JSContext,
+    global: SafeHandleObject,
+    file: &CStr,
+    line: u32,
+    source: &str,
+) -> Result<JSVal, ()> {
     rooted!(&in(cx) let mut rval = UndefinedValue());
-    let options = CompileOptionsWrapper::new(cx, file.to_owned(), 1);
+    let options = CompileOptionsWrapper::new(cx, file.to_owned(), line);
     evaluate_script(cx, global, source, rval.handle_mut(), options)?;
     Ok(rval.get())
 }
@@ -70,7 +81,18 @@ fn thrown(
     file: &CStr,
     source: &str,
 ) -> mozjs::rust::ErrorInfo {
-    assert!(eval_in(cx, global, file, source).is_err());
+    thrown_at(cx, global, file, 1, source)
+}
+
+/// The report of the exception thrown by `source`, starting at line `line`, which is taken.
+fn thrown_at(
+    cx: &mut JSContext,
+    global: SafeHandleObject,
+    file: &CStr,
+    line: u32,
+    source: &str,
+) -> mozjs::rust::ErrorInfo {
+    assert!(eval_at(cx, global, file, line, source).is_err());
     assert!(unsafe { jsapi::JS_IsExceptionPending(cx.raw_cx()) });
     rooted!(&in(cx) let mut exception = UndefinedValue());
     let info = error_info_from_exception_stack(cx, exception.handle_mut()).unwrap();
@@ -483,10 +505,40 @@ fn dom_errors(cx: &mut JSContext, global: SafeHandleObject) {
     }
 }
 
+/// Positions in scripts that start at a later line of their document, as inline scripts do, also
+/// in functions that outlive their script.
+fn reports_at_their_line(cx: &mut JSContext, global: SafeHandleObject) {
+    let info = thrown_at(
+        cx,
+        global,
+        c"page.html",
+        20_000,
+        "function f() {\n  throw new TypeError('boom');\n}\nf();",
+    );
+    assert_eq!((info.line, info.col), (20_001, 22));
+
+    let info = thrown_at(cx, global, c"page.html", 20_000, "\nvar x = ;");
+    assert_eq!((info.filename.as_str(), info.line), ("page.html", 20_001));
+
+    let late = "function late() {\n  throw new RangeError('late');\n}";
+    eval_at(cx, global, c"page.html", 20_000, late).unwrap();
+    let info = thrown(cx, global, c"call.js", "late();");
+    assert_eq!(
+        (info.filename.as_str(), info.line, info.col),
+        ("page.html", 20_001, 23)
+    );
+    assert!(eval_bool(
+        cx,
+        global,
+        &format!("late.toString() === {late:?}")
+    ));
+}
+
 #[test]
 fn errors() {
     let engine = JSEngine::init().unwrap();
     with_global(&engine, reports);
+    with_global(&engine, reports_at_their_line);
     with_global(&engine, stacks);
     with_global(&engine, dom_errors);
     with_global(&engine, hidden_caller_private);

@@ -36,6 +36,7 @@ pub(crate) unsafe fn JS_NewContext(
         return ptr::null_mut();
     }
     super::verify::install(rt);
+    CompileSwitches::initial().apply(rt);
     q::JS_SetContextFinalizer(rt, Some(super::context_finalized));
     q::JS_SetScriptHostDataFinalizer(rt, Some(super::stencil::release_delazifications));
     let base_ctx = q::JS_NewContext(rt);
@@ -61,6 +62,8 @@ pub(crate) unsafe fn JS_NewContext(
     cx as *mut root::JSContext
 }
 
+/// # Safety
+/// As in SpiderMonkey: `raw` is the calling thread's context, which nothing uses afterwards.
 pub(crate) unsafe fn JS_DestroyContext(raw: *mut root::JSContext) {
     // Finalizers reach the `Cx` through `current()` until the end, so it is only borrowed shared
     // until then, and freed last.
@@ -70,6 +73,7 @@ pub(crate) unsafe fn JS_DestroyContext(raw: *mut root::JSContext) {
     }
     super::free_microtasks(cx);
     super::free_debuggers(cx);
+    super::stencil::detach_live_stencils(cx.rt);
     append_memory_stats_at(cx, "before_drain");
     cx.drain_pool((0, 0));
     append_memory_stats_at(cx, "after_drain");
@@ -239,12 +243,80 @@ pub(crate) unsafe fn JS_GetRuntime(cx: *mut root::JSContext) -> *mut root::JSRun
     Cx::from_raw(cx).rt as *mut root::JSRuntime
 }
 
+pub(crate) unsafe fn set_call_inlining(cx: *mut root::JSContext, enabled: bool) {
+    q::JS_SetCallInlining(Cx::from_raw(cx).rt, enabled as c_int);
+}
+
+pub(crate) unsafe fn call_inlining(cx: *mut root::JSContext) -> bool {
+    q::JS_GetCallInlining(Cx::from_raw(cx).rt) != 0
+}
+
+pub(crate) unsafe fn set_native_kernels(cx: *mut root::JSContext, enabled: bool) {
+    q::JS_SetNativeKernels(Cx::from_raw(cx).rt, enabled as c_int);
+}
+
+pub(crate) unsafe fn native_kernels(cx: *mut root::JSContext) -> bool {
+    q::JS_GetNativeKernels(Cx::from_raw(cx).rt) != 0
+}
+
+pub(crate) unsafe fn native_kernel_runs(cx: *mut root::JSContext) -> u64 {
+    q::JS_GetNativeKernelRuns(Cx::from_raw(cx).rt)
+}
+
+/// The compiler's switches of a runtime, which a compilation in a runtime of its own copies from
+/// the runtime it compiles for (`stencil.rs`). The bytecode keeps what they decided.
+#[derive(Clone, Copy)]
+pub(crate) struct CompileSwitches {
+    call_inlining: bool,
+    native_kernels: bool,
+}
+
+impl CompileSwitches {
+    /// Those a new runtime starts with: QuickJS's defaults, except that `QJS_CALL_INLINING=0`
+    /// turns the inlining of calls (patch Q85) off, for comparisons, and `QJS_NATIVE_KERNELS=1`
+    /// turns the native kernels (patch Q86) on. Bytecode compiled with inlining on keeps its
+    /// inlined calls when the switch changes, and bytecode compiled with the kernels off never
+    /// runs one: a cache of bytecode or stencils needs both switches in its key.
+    pub(crate) fn initial() -> Self {
+        static INITIAL: OnceLock<CompileSwitches> = OnceLock::new();
+        *INITIAL.get_or_init(|| CompileSwitches {
+            call_inlining: !std::env::var_os("QJS_CALL_INLINING").is_some_and(|v| v == "0"),
+            native_kernels: std::env::var_os("QJS_NATIVE_KERNELS").is_some_and(|v| v == "1"),
+        })
+    }
+
+    pub(crate) unsafe fn of(rt: *mut q::JSRuntime) -> Self {
+        CompileSwitches {
+            call_inlining: q::JS_GetCallInlining(rt) != 0,
+            native_kernels: q::JS_GetNativeKernels(rt) != 0,
+        }
+    }
+
+    /// Those of the calling thread's runtime, or on a thread without one, a new runtime's.
+    pub(crate) fn current() -> Self {
+        // SAFETY: the runtime of the calling thread is live.
+        super::try_current().map_or_else(Self::initial, |cx| unsafe { Self::of(cx.rt) })
+    }
+
+    pub(crate) unsafe fn apply(self, rt: *mut q::JSRuntime) {
+        q::JS_SetCallInlining(rt, self.call_inlining as c_int);
+        q::JS_SetNativeKernels(rt, self.native_kernels as c_int);
+    }
+}
+
 pub(crate) unsafe fn JS_SetGCParameter(
     cx: *mut root::JSContext,
     key: root::JSGCParamKey,
     value: u32,
 ) {
-    Cx::from_raw(cx).gc_params.borrow_mut().insert(key, value);
+    let cx = Cx::from_raw(cx);
+    // A start-up phase in which the heap triggers no collection below this many MiB, until the
+    // first collection, the first `JS_MaybeGC` or a time limit; 0 ends it (Q76). Unlike
+    // SpiderMonkey's, the threshold does not apply after start-up.
+    if key == root::JSGCParamKey::JSGC_ALLOCATION_THRESHOLD {
+        q::JS_SetGCThresholdFloor(cx.rt, (value as usize) << 20);
+    }
+    cx.gc_params.borrow_mut().insert(key, value);
 }
 
 pub(crate) unsafe fn JS_AddExtraGCRootsTracer(

@@ -85,8 +85,9 @@ pub(crate) unsafe fn RemoveRawValueRoot(cx: *mut root::JSContext, vp: *mut root:
     }
 }
 
-// GC: QuickJS frees by reference counting and runs its cycle collector on allocation; only an
-// explicit full collection is meaningful.
+// GC: QuickJS frees by reference counting and runs its cycle collector on allocation; during a
+// start-up phase that `JSGC_ALLOCATION_THRESHOLD` asks for, not below that heap size (Q76).
+// `JS_MaybeGC` runs it if the heap has grown since the last one, and ends start-up.
 
 pub(crate) unsafe fn NonIncrementalGC(
     cx: *mut root::JSContext,
@@ -98,7 +99,7 @@ pub(crate) unsafe fn NonIncrementalGC(
 }
 
 pub(crate) unsafe fn JS_MaybeGC(cx: *mut root::JSContext) {
-    let _ = cx;
+    q::JS_MaybeRunGC(Cx::from_raw(cx).rt);
 }
 
 pub(crate) unsafe fn PrepareForFullGC(cx: *mut root::JSContext) {
@@ -176,7 +177,12 @@ pub(crate) unsafe fn JS_GetGCParameter(cx: *mut root::JSContext, key: root::JSGC
 pub(crate) unsafe fn JS_ResetGCParameter(cx: *mut root::JSContext, key: root::JSGCParamKey) {
     // Reset to the default: clear the value so a read returns 0 (the shim has no SpiderMonkey
     // pref defaults; the contract only exercises `JSGC_MAX_BYTES`, which is reseeded per context).
-    Cx::from_raw(cx).gc_params.borrow_mut().remove(&key);
+    let cx = Cx::from_raw(cx);
+    // No start-up floor by default (Q76).
+    if key == root::JSGCParamKey::JSGC_ALLOCATION_THRESHOLD {
+        q::JS_SetGCThresholdFloor(cx.rt, 0);
+    }
+    cx.gc_params.borrow_mut().remove(&key);
 }
 
 pub(crate) unsafe fn JS_SetGCParametersBasedOnAvailableMemory(

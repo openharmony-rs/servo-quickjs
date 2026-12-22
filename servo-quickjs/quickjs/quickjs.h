@@ -409,6 +409,40 @@ JSRuntime *JS_NewRuntime(void);
 void JS_SetRuntimeInfo(JSRuntime *rt, const char *info);
 void JS_SetMemoryLimit(JSRuntime *rt, size_t limit);
 void JS_SetGCThreshold(JSRuntime *rt, size_t gc_threshold);
+/* Servo: starts a start-up phase in which the heap's size triggers no GC
+   below 'floor' bytes (at most half of the memory limit; no floor by
+   default, 0 removes it). Start-up ends at the first GC, at the first
+   JS_MaybeRunGC, or, once it has lasted longer than the time limit, the next
+   time the heap has doubled; the floor is then at most 4 MiB. Otherwise the
+   heap triggers a GC at the latest when it has doubled since the last GC, or
+   since the last JS_MaybeRunGC that did not collect, and not below the
+   floor, unless JS_SetGCThreshold set the trigger. An embedder that sets a
+   floor calls JS_MaybeRunGC once its page has loaded (patch Q76) */
+void JS_SetGCThresholdFloor(JSRuntime *rt, size_t floor);
+/* Servo: the longest start-up phase, in milliseconds since
+   JS_SetGCThresholdFloor (10 s by default; patch Q76) */
+void JS_SetGCStartupTimeLimit(JSRuntime *rt, uint32_t ms);
+/* Servo: runs a GC if the heap has grown by a quarter, and by at least 1 MiB,
+   since the last one; returns whether it did. Ends start-up (patch Q76) */
+JS_BOOL JS_MaybeRunGC(JSRuntime *rt);
+/* Servo: whether code compiled from now on has calls to small function
+   declarations replaced by their code (on by default, patch Q85). The bytecode
+   keeps the decision: a cache of bytecode needs the switch in its key. With
+   CONFIG_NO_CALL_INLINING, always off. */
+void JS_SetCallInlining(JSRuntime *rt, JS_BOOL enable);
+JS_BOOL JS_GetCallInlining(JSRuntime *rt);
+/* Servo: native kernels (off by default, patch Q86). Functions compiled while
+   they are on that are known library code (@noble/hashes' SHA-256 block function,
+   with its helper calls inlined: call inlining on) are marked in their bytecode;
+   marked code runs native code instead when the switch is on as it runs and its
+   arguments are as expected. Code compiled with the switch off is never marked.
+   Checked against the bytecode once per function. The match stops, silently, when
+   the library, its bundler's or minifier's output or the inlined code changes */
+void JS_SetNativeKernels(JSRuntime *rt, JS_BOOL enable);
+JS_BOOL JS_GetNativeKernels(JSRuntime *rt);
+/* Servo: how many times a native kernel ran instead of the bytecode, for a
+   release test that the kernel still applies (patch Q86) */
+uint64_t JS_GetNativeKernelRuns(JSRuntime *rt);
 /* use 0 to disable maximum stack size check */
 void JS_SetMaxStackSize(JSRuntime *rt, size_t stack_size);
 /* should be called when changing thread to update the stack top value
@@ -1516,6 +1550,9 @@ JSValue JS_NewResizableArrayBufferCopy(JSContext *ctx, const uint8_t *buf, size_
 #define JS_WRITE_OBJ_REFERENCE (1 << 3) /* allow object references to
                                            encode arbitrary object
                                            graph */
+/* Servo: functions keep their source ranges but not the text of their script,
+   which JS_SetScriptSourceText() gives back after reading (patch Q81) */
+#define JS_WRITE_OBJ_NO_SOURCE_TEXT (1 << 4)
 uint8_t *JS_WriteObject(JSContext *ctx, size_t *psize, JSValueConst obj,
                         int flags);
 uint8_t *JS_WriteObject2(JSContext *ctx, size_t *psize, JSValueConst obj,
@@ -1531,6 +1568,13 @@ JSValue JS_ReadObject(JSContext *ctx, const uint8_t *buf, size_t buf_len,
 JSValue JS_ReadScript(JSContext *ctx, const uint8_t *buf, size_t buf_len, int eval_flags);
 /* Servo: a module's bytecode, with a new [[ScriptOrModule]] record */
 JSValue JS_ReadModule(JSContext *ctx, const uint8_t *buf, size_t buf_len, int eval_flags);
+/* Servo: gives the functions of 'code' (a script's or a module's code, as read)
+   the text of their script, copied, if it was written without it
+   (JS_WRITE_OBJ_NO_SOURCE_TEXT). 'text' must be the input the code was compiled
+   from: only its length is checked, and toString() returns ranges of it. -1
+   with an exception pending if 'len' is not that length or memory runs out
+   (patch Q81) */
+int JS_SetScriptSourceText(JSContext *ctx, JSValueConst code, const char *text, size_t len);
 /* instantiate and evaluate a bytecode function. Only used when
    reading a script or module with JS_ReadObject() */
 JSValue JS_EvalFunction(JSContext *ctx, JSValue fun_obj);

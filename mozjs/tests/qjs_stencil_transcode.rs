@@ -14,8 +14,8 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use mozjs::context::JSContext;
 use mozjs::glue::{
-    DecodeStencilOffThread_C, DecodeStencil_C, EncodeStencilOffThread_C, EncodeStencil_C,
-    FreeTranscodeBuffer, SetBuildId,
+    CompileGlobalScriptToStencil_C, DecodeStencilOffThread_C, DecodeStencil_C,
+    EncodeStencilOffThread_C, EncodeStencil_C, FreeTranscodeBuffer, SetBuildId,
 };
 use mozjs::jsapi::JS::{CollectDelazificationsResult, Stencil, TranscodeResult};
 use mozjs::jsapi::{
@@ -352,7 +352,7 @@ fn damaged_encodings_are_rejected() {
         let stencil = compile(cx, &options, SOURCE, false);
         let bytes = encode(cx, *stencil).unwrap();
         // Magic, format version, kind and flags.
-        for (offset, value) in [(0, b'X'), (4, 2), (6, 2), (7, 0x80)] {
+        for (offset, value) in [(0, b'X'), (4, 0xff), (6, 2), (7, 0x80)] {
             let mut damaged = bytes.clone();
             damaged[offset] = value;
             assert_eq!(
@@ -444,5 +444,570 @@ fn off_thread_forms() {
             mRawPtr: decoded,
         });
         assert_eq!(run(cx, &options, &decoded).to_int32(), 42);
+    });
+}
+
+fn encode_without_source(cx: &mut JSContext, stencil: *mut Stencil) -> Vec<u8> {
+    let (mut data, mut len) = (ptr::null_mut(), 0);
+    unsafe {
+        assert_eq!(
+            mozjs::quickjs::encode_stencil_without_source(
+                cx.raw_cx(),
+                stencil,
+                &mut data,
+                &mut len
+            ),
+            TranscodeResult::Ok
+        );
+        let bytes = std::slice::from_raw_parts(data, len).to_vec();
+        FreeTranscodeBuffer(data, len);
+        bytes
+    }
+}
+
+/// Decodes `bytes`, given `text`, and borrowing them if `borrow`.
+fn decode_given(
+    cx: &mut JSContext,
+    options: &CompileOptionsWrapper,
+    bytes: &[u8],
+    text: Option<&str>,
+    borrow: bool,
+) -> Result<OwnedStencil, TranscodeResult> {
+    let mut stencil = ptr::null_mut();
+    let result = unsafe {
+        if borrow {
+            mozjs::quickjs::decode_stencil_borrowing(
+                cx.raw_cx(),
+                options.ptr,
+                bytes.as_ptr(),
+                bytes.len(),
+                text,
+                &mut stencil,
+            )
+        } else {
+            mozjs::quickjs::decode_stencil_with_source(
+                cx.raw_cx(),
+                options.ptr,
+                bytes.as_ptr(),
+                bytes.len(),
+                text.unwrap(),
+                &mut stencil,
+            )
+        }
+    };
+    if result != TranscodeResult::Ok {
+        assert!(stencil.is_null());
+        return Err(result);
+    }
+    Ok(unsafe {
+        OwnedStencil::from_raw(already_AddRefed {
+            _phantom_0: Default::default(),
+            mRawPtr: stencil,
+        })
+    })
+}
+
+/// The text given to a decoder of an encoding without it must have the encoded text's length:
+/// another is rejected by the decoder.
+#[test]
+fn given_text_has_the_encoded_length() {
+    with_global(|cx| unsafe {
+        let options = CompileOptionsWrapper::new(cx, c"https://example.com/t.js".to_owned(), 1);
+        let stencil = compile(cx, &options, SOURCE, false);
+        let without = encode_without_source(cx, *stencil);
+        let longer = format!("{SOURCE} ");
+        for borrow in [false, true] {
+            for text in [&longer[..], &SOURCE[..SOURCE.len() - 1], ""] {
+                assert_eq!(
+                    decode_given(cx, &options, &without, Some(text), borrow).err(),
+                    Some(TranscodeResult::Failure_BadDecode)
+                );
+                assert!(!JS_IsExceptionPending(cx));
+            }
+            let decoded = decode_given(cx, &options, &without, Some(SOURCE), borrow).unwrap();
+            assert_eq!(run(cx, &options, &decoded).to_int32(), 42);
+        }
+    });
+}
+
+/// An encoding without the script's text has none of it: neither the stencil's part nor the
+/// bytecode, whose functions only keep their ranges.
+#[test]
+fn encoding_without_text_has_none() {
+    const MARKED: &str = "function f() { /* the text of f */ return 1; }\nf();\n";
+    with_global(|cx| {
+        let options = CompileOptionsWrapper::new(cx, c"https://example.com/m.js".to_owned(), 1);
+        let marker = b"the text of f";
+        let has_marker = |bytes: &[u8]| bytes.windows(marker.len()).any(|w| w == marker);
+        let stencil = compile(cx, &options, MARKED, false);
+        let with_text = encode(cx, *stencil).unwrap();
+        let without = encode_without_source(cx, *stencil);
+        assert!(has_marker(&with_text));
+        assert!(!has_marker(&without));
+        assert_eq!(with_text.len() - without.len(), MARKED.len());
+    });
+}
+
+/// Functions keep their source through an encoding with the script's text, and through one
+/// without it when the decoder is given the text (patch Q81).
+#[test]
+fn function_source_survives_transcoding() {
+    const TO_STRING: &str = "function f(a) { return a * 2; }\n\
+                             f.toString() === 'function f(a) { return a * 2; }';\n";
+    with_global(|cx| unsafe {
+        let options = CompileOptionsWrapper::new(cx, c"https://example.com/f.js".to_owned(), 3);
+        let stencil = compile(cx, &options, TO_STRING, false);
+        let with_text = encode(cx, *stencil).unwrap();
+        let decoded = decode(cx, &options, &with_text).unwrap();
+        assert!(run(cx, &options, &decoded).to_boolean());
+
+        let mut data = ptr::null_mut();
+        let mut len = 0;
+        assert_eq!(
+            mozjs::quickjs::encode_stencil_without_source(
+                cx.raw_cx(),
+                *stencil,
+                &mut data,
+                &mut len
+            ),
+            TranscodeResult::Ok
+        );
+        let without = std::slice::from_raw_parts(data, len).to_vec();
+        FreeTranscodeBuffer(data, len);
+        assert_eq!(without.len() + TO_STRING.len(), with_text.len());
+        assert_eq!(
+            decode(cx, &options, &without).err(),
+            Some(TranscodeResult::Failure_BadDecode)
+        );
+        let mut decoded = ptr::null_mut();
+        assert_eq!(
+            mozjs::quickjs::decode_stencil_with_source(
+                cx.raw_cx(),
+                options.ptr,
+                without.as_ptr(),
+                without.len(),
+                TO_STRING,
+                &mut decoded
+            ),
+            TranscodeResult::Ok
+        );
+        let decoded = OwnedStencil::from_raw(already_AddRefed {
+            _phantom_0: Default::default(),
+            mRawPtr: decoded,
+        });
+        assert!(run(cx, &options, &decoded).to_boolean());
+    });
+}
+
+/// A stencil decoded without copying reads its bytecode from the caller's buffer, which outlives
+/// it.
+#[test]
+fn borrowing_decode() {
+    with_global(|cx| unsafe {
+        let options = CompileOptionsWrapper::new(cx, c"https://example.com/b.js".to_owned(), 1);
+        let stencil = compile(cx, &options, SOURCE, false);
+        let with_text = encode(cx, *stencil).unwrap();
+        let (mut data, mut len) = (ptr::null_mut(), 0);
+        assert_eq!(
+            mozjs::quickjs::encode_stencil_without_source(
+                cx.raw_cx(),
+                *stencil,
+                &mut data,
+                &mut len
+            ),
+            TranscodeResult::Ok
+        );
+        let without = std::slice::from_raw_parts(data, len).to_vec();
+        FreeTranscodeBuffer(data, len);
+        for (bytes, source) in [(&with_text, None), (&without, Some(SOURCE))] {
+            let buffer = bytes.clone();
+            let mut decoded = ptr::null_mut();
+            assert_eq!(
+                mozjs::quickjs::decode_stencil_borrowing(
+                    cx.raw_cx(),
+                    options.ptr,
+                    buffer.as_ptr(),
+                    buffer.len(),
+                    source,
+                    &mut decoded
+                ),
+                TranscodeResult::Ok
+            );
+            let decoded = OwnedStencil::from_raw(already_AddRefed {
+                _phantom_0: Default::default(),
+                mRawPtr: decoded,
+            });
+            assert_eq!(run(cx, &options, &decoded).to_int32(), 42);
+            assert_eq!(encode(cx, *decoded).unwrap(), with_text);
+            drop(decoded);
+            drop(buffer);
+        }
+    });
+}
+
+const LIVE: &str = "var total = 0;\n\
+                    class Point { constructor(x) { this.x = x; } get double() { return this.x * 2; } }\n\
+                    function sum(list) { let s = 0; for (const p of list) s += p.double; return s; }\n\
+                    for (let i = 0; i < 300; i++) total += sum([new Point(i), new Point(1)]);\n\
+                    const o = { a: 1, b: 'xy' };\n\
+                    for (let i = 0; i < 300; i++) total += o.a + o.b.length + (i >>> 1);\n\
+                    total;\n";
+const LIVE_TOTAL: i32 = 113_550;
+
+/// A stencil compiled by a frontend context, as off the main thread.
+fn compile_in_own_runtime(options: &CompileOptionsWrapper, source: &str) -> OwnedStencil {
+    let fc = mozjs::offthread::FrontendContext::new();
+    let mut stencil = std::mem::MaybeUninit::uninit();
+    unsafe {
+        CompileGlobalScriptToStencil_C(
+            *fc,
+            options.ptr,
+            &mut transform_str_to_source_text(source),
+            stencil.as_mut_ptr(),
+        );
+        let stencil = OwnedStencil::from_raw(stencil.assume_init());
+        assert!(!stencil.is_null());
+        stencil
+    }
+}
+
+fn instantiate(
+    cx: &mut JSContext,
+    options: &CompileOptionsWrapper,
+    stencil: &OwnedStencil,
+) -> *mut jsapi::JSScript {
+    let script = unsafe {
+        InstantiateGlobalStencil(
+            cx,
+            &instantiate_options(options),
+            **stencil,
+            ptr::null_mut(),
+        )
+    };
+    assert!(!script.is_null());
+    script
+}
+
+/// A script compiled with a context is compiled in its realm. The first instantiation
+/// there gets that code; its encoding, written when asked for and after the code ran, has the bytes
+/// of one compiled in a runtime of its own, and it instantiates in other realms.
+#[test]
+fn live_stencils() {
+    with_global(|cx| unsafe {
+        let options = CompileOptionsWrapper::new(cx, c"https://example.com/live.js".to_owned(), 1);
+        let own = compile_in_own_runtime(&options, LIVE);
+        let live = compile(cx, &options, LIVE, false);
+
+        rooted!(&in(cx) let script = instantiate(cx, &options, &live));
+        let mut collecting = CollectDelazificationsResult::NotSupported;
+        assert!(StartCollectingDelazifications(
+            cx,
+            script.handle(),
+            *live,
+            &mut collecting,
+        ));
+        assert_eq!(collecting, CollectDelazificationsResult::NewlyStarted);
+        rooted!(&in(cx) let mut rval = UndefinedValue());
+        assert!(JS_ExecuteScript(cx, script.handle(), rval.handle_mut()));
+        assert_eq!(rval.get().to_int32(), LIVE_TOTAL);
+        AbortCollectingDelazifications(script.get());
+        // Ending the collection wrote the bytecode from the code that ran, which any thread can
+        // now encode.
+        let own_bytes = encode(cx, *own).unwrap();
+        let fc = mozjs::offthread::FrontendContext::new();
+        let (mut data, mut len) = (ptr::null_mut(), 0);
+        assert_eq!(
+            EncodeStencilOffThread_C(*fc, *live, &mut data, &mut len),
+            TranscodeResult::Ok
+        );
+        assert_eq!(std::slice::from_raw_parts(data, len), &own_bytes[..]);
+        FreeTranscodeBuffer(data, len);
+        // A second instantiation is a script of its own, read from that bytecode.
+        rooted!(&in(cx) let second = instantiate(cx, &options, &live));
+        assert_ne!(second.get(), script.get());
+
+        let bytes = encode(cx, *live).unwrap();
+        assert_eq!(bytes, encode(cx, *own).unwrap());
+
+        rooted!(&in(cx) let global2 = JS_NewGlobalObject(
+            cx,
+            &SIMPLE_GLOBAL_CLASS,
+            ptr::null_mut(),
+            OnNewGlobalHookOption::FireOnNewGlobalHook,
+            &*RealmOptions::default(),
+        ));
+        let mut realm2 = AutoRealm::new_from_handle(cx, global2.handle());
+        let cx = &mut *realm2;
+        assert_eq!(run(cx, &options, &live).to_int32(), LIVE_TOTAL);
+        let decoded = decode(cx, &options, &bytes).unwrap();
+        rooted!(&in(cx) let global3 = JS_NewGlobalObject(
+            cx,
+            &SIMPLE_GLOBAL_CLASS,
+            ptr::null_mut(),
+            OnNewGlobalHookOption::FireOnNewGlobalHook,
+            &*RealmOptions::default(),
+        ));
+        let mut realm3 = AutoRealm::new_from_handle(cx, global3.handle());
+        let cx = &mut *realm3;
+        assert_eq!(run(cx, &options, &decoded).to_int32(), LIVE_TOTAL);
+    });
+}
+
+/// A stencil compiled with a context goes away while its script collects into it, on another
+/// thread than its runtime's, and after its runtime, whose code it then no longer has: its encoding
+/// is compiled again from its source.
+#[test]
+fn live_stencils_go_away() {
+    let _lock = build_id_lock();
+    let own_bytes;
+    let kept;
+    {
+        let mut runtime = Runtime::new(engine());
+        let cx = runtime.cx();
+        unsafe {
+            rooted!(&in(cx) let global = JS_NewGlobalObject(
+                cx,
+                &SIMPLE_GLOBAL_CLASS,
+                ptr::null_mut(),
+                OnNewGlobalHookOption::FireOnNewGlobalHook,
+                &*RealmOptions::default(),
+            ));
+            let mut realm = AutoRealm::new_from_handle(cx, global.handle());
+            let cx = &mut *realm;
+            let options =
+                CompileOptionsWrapper::new(cx, c"https://example.com/live.js".to_owned(), 1);
+            own_bytes = encode(cx, *compile_in_own_runtime(&options, LIVE)).unwrap();
+
+            let collect = |cx: &mut JSContext, stencil: &OwnedStencil| {
+                let script = instantiate(cx, &options, stencil);
+                rooted!(&in(cx) let script = script);
+                let mut collecting = CollectDelazificationsResult::NotSupported;
+                assert!(StartCollectingDelazifications(
+                    cx,
+                    script.handle(),
+                    **stencil,
+                    &mut collecting,
+                ));
+                assert_eq!(collecting, CollectDelazificationsResult::NewlyStarted);
+                script.get()
+            };
+
+            // Released while its script collects into it: the collection keeps it, and frees it
+            // when it ends, which gives it the code back.
+            let here = compile(cx, &options, LIVE, false);
+            rooted!(&in(cx) let script = collect(cx, &here));
+            drop(here);
+            rooted!(&in(cx) let mut rval = UndefinedValue());
+            assert!(JS_ExecuteScript(cx, script.handle(), rval.handle_mut()));
+            assert_eq!(rval.get().to_int32(), LIVE_TOTAL);
+            AbortCollectingDelazifications(script.get());
+
+            // Released with its code on another thread, which leaves the code to the runtime's
+            // thread: freed when it next compiles with a context, or when it is destroyed.
+            let there = compile(cx, &options, "6 * 7", false);
+            rooted!(&in(cx) let _script = instantiate(cx, &options, &there));
+            std::thread::spawn(move || drop(there)).join().unwrap();
+            let orphaned = compile(cx, &options, "6 * 7", false);
+            std::thread::spawn(move || drop(orphaned)).join().unwrap();
+
+            // Kept past the runtime, with its code and while its script collects into it.
+            kept = [
+                compile(cx, &options, LIVE, false),
+                compile(cx, &options, LIVE, false),
+            ];
+            rooted!(&in(cx) let _script = collect(cx, &kept[1]));
+        }
+    }
+    let fc = mozjs::offthread::FrontendContext::new();
+    for stencil in kept {
+        let mut data = ptr::null_mut();
+        let mut len = 0;
+        assert_eq!(
+            unsafe { EncodeStencilOffThread_C(*fc, *stencil, &mut data, &mut len) },
+            TranscodeResult::Ok
+        );
+        assert_eq!(
+            unsafe { std::slice::from_raw_parts(data, len) },
+            &own_bytes[..]
+        );
+        unsafe { FreeTranscodeBuffer(data, len) };
+    }
+}
+
+fn new_global(cx: &mut JSContext) -> *mut jsapi::JSObject {
+    unsafe {
+        JS_NewGlobalObject(
+            cx,
+            &SIMPLE_GLOBAL_CLASS,
+            ptr::null_mut(),
+            OnNewGlobalHookOption::FireOnNewGlobalHook,
+            &*RealmOptions::default(),
+        )
+    }
+}
+
+/// A script compiled in one realm and first instantiated in another runs in the other, with its
+/// intrinsics: only the realm it was compiled in takes the compiled code.
+#[test]
+fn first_instantiation_in_another_realm() {
+    with_global(|cx| {
+        let options = CompileOptionsWrapper::new(cx, c"https://example.com/r.js".to_owned(), 1);
+        let stencil = compile(
+            cx,
+            &options,
+            "Object.getPrototypeOf([]) === Array.prototype && \
+             Object.getPrototypeOf(function () {}) === Function.prototype",
+            false,
+        );
+        rooted!(&in(cx) let other = new_global(cx));
+        let mut realm = AutoRealm::new_from_handle(cx, other.handle());
+        assert!(run(&mut realm, &options, &stencil).to_boolean());
+    });
+}
+
+fn gc(cx: &mut JSContext) {
+    unsafe { mozjs::rust::wrappers2::JS_GC(cx, jsapi::GCReason::API) };
+    mozjs::quickjs::drain_pool_and_gc();
+    unsafe { mozjs::rust::wrappers2::JS_GC(cx, jsapi::GCReason::API) };
+}
+
+const KEEPER: &str = "var keep = function keep() { return globalThis; }; keep;";
+
+/// Starts a collection of delazifications for a script of `stencil` instantiated in the current
+/// realm, runs it, and leaves the collection open.
+fn run_collecting(cx: &mut JSContext, options: &CompileOptionsWrapper, stencil: &OwnedStencil) {
+    rooted!(&in(cx) let script = instantiate(cx, options, stencil));
+    let mut collecting = CollectDelazificationsResult::NotSupported;
+    unsafe {
+        assert!(StartCollectingDelazifications(
+            cx,
+            script.handle(),
+            **stencil,
+            &mut collecting,
+        ));
+        assert_eq!(collecting, CollectDelazificationsResult::NewlyStarted);
+        rooted!(&in(cx) let mut rval = UndefinedValue());
+        assert!(JS_ExecuteScript(cx, script.handle(), rval.handle_mut()));
+    }
+}
+
+/// A script that collects into its stencil does not keep its realm alive through the stencil:
+/// the stencil gives the script's code up when the collection starts, as the script's record
+/// keeps the stencil. The collection is never ended.
+#[test]
+fn collecting_script_does_not_keep_its_realm() {
+    let _lock = build_id_lock();
+    let mut runtime = Runtime::new(engine());
+    let cx = runtime.cx();
+    let options = CompileOptionsWrapper::new(cx, c"https://example.com/k.js".to_owned(), 1);
+    gc(cx);
+    let start = mozjs::quickjs::realm_count();
+    {
+        rooted!(&in(cx) let global = new_global(cx));
+        let mut realm = AutoRealm::new_from_handle(cx, global.handle());
+        let stencil = compile(&mut realm, &options, KEEPER, false);
+        run_collecting(&mut realm, &options, &stencil);
+    }
+    gc(cx);
+    assert_eq!(mozjs::quickjs::realm_count(), start);
+}
+
+/// A debugger that becomes active between the compilation of a script in a realm and its
+/// instantiation there has the script compiled again; the stencil gives the code it compiled up
+/// when that script starts to collect into it, so that the realm goes away with its global,
+/// although the collection never ends.
+#[cfg(feature = "debugger")]
+#[test]
+fn debugger_between_compile_and_instantiate() {
+    let _lock = build_id_lock();
+    let mut runtime = Runtime::new(engine());
+    let cx = runtime.cx();
+    let options = CompileOptionsWrapper::new(cx, c"https://example.com/d.js".to_owned(), 1);
+    rooted!(&in(cx) let debugger = new_global(cx));
+    let in_debugger = |cx: &mut JSContext, source: &str| {
+        let mut realm = AutoRealm::new_from_handle(cx, debugger.handle());
+        let (global, cx) = realm.global_and_reborrow();
+        rooted!(&in(cx) let mut rval = UndefinedValue());
+        let options = CompileOptionsWrapper::new(cx, c"debugger.js".to_owned(), 1);
+        evaluate_script(cx, global, source, rval.handle_mut(), options).unwrap();
+    };
+    {
+        let mut realm = AutoRealm::new_from_handle(cx, debugger.handle());
+        let (global, cx) = realm.global_and_reborrow();
+        assert!(unsafe { mozjs::rust::wrappers2::JS_DefineDebuggerObject(cx, global) });
+    }
+    gc(cx);
+    let start = mozjs::quickjs::realm_count();
+    {
+        rooted!(&in(cx) let debuggee = new_global(cx));
+        {
+            let mut realm = AutoRealm::new_from_handle(cx, debugger.handle());
+            let (global, cx) = realm.global_and_reborrow();
+            rooted!(&in(cx) let v = mozjs::jsval::ObjectValue(debuggee.get()));
+            assert!(unsafe {
+                mozjs::rust::wrappers2::JS_SetProperty(cx, global, c"debuggee".as_ptr(), v.handle())
+            });
+        }
+        let stencil = {
+            let mut realm = AutoRealm::new_from_handle(cx, debuggee.handle());
+            compile(&mut realm, &options, KEEPER, false)
+        };
+        in_debugger(
+            cx,
+            "var dbg = new Debugger(debuggee); dbg.onNewScript = function () {};",
+        );
+        {
+            let mut realm = AutoRealm::new_from_handle(cx, debuggee.handle());
+            run_collecting(&mut realm, &options, &stencil);
+        }
+        in_debugger(
+            cx,
+            "dbg.onNewScript = undefined; dbg.removeAllDebuggees(); dbg = null; debuggee = null;",
+        );
+        // The bytecode was written from the code the stencil gave up.
+        assert_eq!(
+            encode(cx, *stencil).unwrap(),
+            encode(cx, *compile_in_own_runtime(&options, KEEPER)).unwrap()
+        );
+    }
+    gc(cx);
+    assert_eq!(mozjs::quickjs::realm_count(), start);
+}
+
+/// A collection started on a stencil decoded without copying copies the bytecode: the reference
+/// the collection holds, which Finish hands out, outlives the caller's, after which the caller
+/// may free its buffer.
+#[test]
+fn collection_copies_borrowed_bytecode() {
+    with_global(|cx| unsafe {
+        let options = CompileOptionsWrapper::new(cx, c"https://example.com/c.js".to_owned(), 1);
+        let compiled = compile(cx, &options, SOURCE, false);
+        let bytes = encode(cx, *compiled).unwrap();
+        let mut buffer = bytes.clone();
+        let decoded = decode_given(cx, &options, &buffer, None, true).unwrap();
+        rooted!(&in(cx) let script = instantiate(cx, &options, &decoded));
+        let mut collecting = CollectDelazificationsResult::NotSupported;
+        assert!(StartCollectingDelazifications(
+            cx,
+            script.handle(),
+            *decoded,
+            &mut collecting,
+        ));
+        assert_eq!(collecting, CollectDelazificationsResult::NewlyStarted);
+        drop(decoded);
+        buffer.fill(0);
+        drop(buffer);
+        let mut finished = ptr::null_mut();
+        assert!(mozjs::rust::wrappers2::FinishCollectingDelazifications(
+            cx,
+            script.handle(),
+            &mut finished,
+        ));
+        let finished = OwnedStencil::from_raw(already_AddRefed {
+            _phantom_0: Default::default(),
+            mRawPtr: finished,
+        });
+        assert_eq!(encode(cx, *finished).unwrap(), bytes);
+        assert_eq!(run(cx, &options, &finished).to_int32(), 42);
     });
 }
