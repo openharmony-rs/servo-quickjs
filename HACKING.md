@@ -74,8 +74,9 @@ from the shim workspace when a C API signature changes. Set
 ## Testing
 
 - `just test` (`QJS_TARGET_DIR` sets the target dir), `just test-verify` with the tracing verifier, and `just test-rope-stress` with a rope for every string concatenation.
+- `just test-quickjs` runs the tests of the QuickJS crate (`servo-quickjs/tests`), with and without the debugger, with ropes, with the 16-byte `JSValue` and with `dump-leaks`. `just test-asan` and `just test-quickjs-asan` run the two suites under ASan, LSan and UBSan.
 - The mozjs 0.26.14 tests are in `mozjs/tests/` (see `mozjs/upstream-tests/README.md` for the local changes).
-- Add focused tests for your area as `mozjs/tests/qjs_<area>.rs`.
+- Add focused tests for your area as `mozjs/tests/qjs_<area>.rs`, and for a QuickJS patch as `servo-quickjs/tests/<area>.rs`.
 - `qjs_intl` expects ICU 74's data, on Linux the system ICU's (Ubuntu 24.04's).
 
 ## Commits
