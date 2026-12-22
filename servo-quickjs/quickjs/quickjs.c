@@ -15688,9 +15688,9 @@ static no_inline __exception int js_binary_arith_slow(JSContext *ctx, JSValue *s
             v = (js_sdlimb_t)v1 * (js_sdlimb_t)v2;
             break;
         case OP_div:
-            if (v2 == 0 ||
-                ((js_limb_t)v1 == (js_limb_t)1 << (JS_LIMB_BITS - 1) &&
-                 v2 == -1)) {
+            /* Servo: the quotient is no short big int, also when short
+               big ints are narrower than a limb (patch Q72) */
+            if (v2 == 0 || (v1 == JS_SHORT_BIG_INT_MIN && v2 == -1)) {
                 goto slow_big_int;
             }
             sp[-2] = __JS_NewShortBigInt(ctx, v1 / v2);

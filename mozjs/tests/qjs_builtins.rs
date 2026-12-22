@@ -94,3 +94,19 @@ fn max_byte_length_is_an_index() {
         "RangeError,RangeError,RangeError,RangeError,RangeError,RangeError,4096,0,0"
     );
 }
+
+/// The quotient of the smallest short BigInt and -1n is no short BigInt. With NaN-boxed values a
+/// short BigInt has 32 bits, and the division cut the 64-bit quotient to them (Q72).
+#[test]
+fn bigint_quotient_past_the_short_range() {
+    let result = eval_string(
+        "var min32 = BigInt.asIntN(32, 2n ** 31n), min64 = BigInt.asIntN(64, 2n ** 63n);
+         [-2147483648n / -1n, min32 / -1n, min32 % -1n, min32 / 1n, (min32 + 1n) / -1n,
+          -9223372036854775808n / -1n, min64 / -1n, min64 % -1n, min64 / 1n].join()",
+    );
+    assert_eq!(
+        result,
+        "2147483648,2147483648,0,-2147483648,2147483647,\
+         9223372036854775808,9223372036854775808,0,-9223372036854775808"
+    );
+}
