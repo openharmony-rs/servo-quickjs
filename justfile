@@ -65,6 +65,8 @@ test-quickjs-asan *args:
 test262_commit := "7ab7fafa0003f73fc85c1b95d88094d33f7eb8bd"
 # Out of servo-quickjs/quickjs, which build.rs watches: test262, the config and known errors (linked), the report.
 test262_dir := target + "/test262"
+# More C flags for test262, e.g. `-DCONFIG_CALL_INLINING_BY_DEFAULT` to run it with call inlining on (Q85).
+test262_cflags := env_var_or_default("TEST262_CFLAGS", "")
 
 # Fetch test262 at `test262_commit`, patched, into `test262_dir`, next to links to test262.conf and test262_errors.txt.
 test262-fetch:
@@ -87,7 +89,7 @@ test262 *args: test262-fetch
     set -euo pipefail
     cd servo-quickjs/quickjs
     flags=(-O2 -g -fwrapv -fsanitize=address,undefined {{ubsan}} -fno-omit-frame-pointer -D_GNU_SOURCE
-           -DCONFIG_VERSION="\"$(cat VERSION)\"" -DCONFIG_DEBUGGER -DJS_NAN_BOX_CHECK_POINTERS)
+           -DCONFIG_VERSION="\"$(cat VERSION)\"" -DCONFIG_DEBUGGER -DJS_NAN_BOX_CHECK_POINTERS {{test262_cflags}})
     objs=()
     for f in quickjs dtoa libregexp libunicode cutils quickjs-libc run-test262; do
         {{clang}} "${flags[@]}" -c $f.c -o {{test262_dir}}/$f.o
