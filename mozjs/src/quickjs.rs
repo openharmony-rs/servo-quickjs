@@ -310,6 +310,53 @@ pub unsafe fn call_inlining(cx: *mut crate::jsapi::JSContext) -> bool {
     crate::engine::call_inlining(cx)
 }
 
+/// Turns the native kernels (patch Q86) on or off for the runtime of `cx`. A runtime starts with
+/// them off, or on with `QJS_NATIVE_KERNELS=1`, as do the compilations of frontend contexts created
+/// on a thread without a runtime; the variable is read once per process, as `QJS_CALL_INLINING`
+/// is. Code compiled for `cx` from then on follows the switch as it follows `set_call_inlining`'s,
+/// with the same exceptions, and an embedder that caches bytecode or stencils keys the cache on it
+/// in the same way: as the code was compiled with it.
+///
+/// A kernel is matched when a function is compiled, and the bytecode keeps the match; it runs only
+/// while the switch of the runtime that runs it is on and no debugger is active. So code compiled
+/// with the kernels off never runs one, and code compiled with them on runs its bytecode while they
+/// are off.
+///
+/// The library's code is matched only as call inlining (patch Q85) compiles it, so only in code
+/// compiled with inlining on (`set_call_inlining`, off by default), and a build with
+/// `CONFIG_NO_CALL_INLINING` has no kernel whatever the variables say. At run time only this switch
+/// and the debugger are checked: code that was matched keeps running the kernel if inlining alone
+/// is turned off later. The match can stop, silently, when the library's code, the output of the
+/// bundler or minifier, or the code that inlining produces changes: an embedder that relies on a
+/// kernel checks it in a release test, by the growth of `native_kernel_runs` around a known
+/// workload in the runtime that runs it, and by the digest the workload computes.
+///
+/// # Safety
+/// `cx` must be the live context of the calling thread.
+pub unsafe fn set_native_kernels(cx: *mut crate::jsapi::JSContext, enabled: bool) {
+    crate::engine::set_native_kernels(cx, enabled)
+}
+
+/// Whether the native kernels are on for the runtime of `cx` (`set_native_kernels`): the switch
+/// that a compilation requested now takes, for the key of a cache of bytecode or stencils.
+///
+/// # Safety
+/// `cx` must be the live context of the calling thread.
+pub unsafe fn native_kernels(cx: *mut crate::jsapi::JSContext) -> bool {
+    crate::engine::native_kernels(cx)
+}
+
+/// How many times a native kernel (patch Q86) ran instead of the bytecode in the runtime of `cx`,
+/// for testing the switch end to end, and that a kernel still applies (`set_native_kernels`): it
+/// counts the blocks the runtime's kernels computed, and not the first use's check against the
+/// bytecode, nor calls in which the bytecode ran.
+///
+/// # Safety
+/// `cx` must be the live context of the calling thread.
+pub unsafe fn native_kernel_runs(cx: *mut crate::jsapi::JSContext) -> u64 {
+    crate::engine::native_kernel_runs(cx)
+}
+
 /// Encodes a stencil like `EncodeStencil_C`, but without the script's text (patch Q81), only its
 /// length: the encoding can then only be decoded given the same text (`decode_stencil_with_source`
 /// or `decode_stencil_borrowing`). For an embedder that has the script's text when it decodes,
