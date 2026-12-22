@@ -57,6 +57,8 @@ jobs:
         run: just lint
       - name: Tests
         run: just test
+      - name: Tests of the QuickJS crate, with and without the debugger
+        run: just test-quickjs
       - name: Tests without the debugger
         run: just test-no-debugger
       - name: Tests with the tracing verifier
@@ -126,6 +128,8 @@ jobs:
         run: pkg-config --exists icu-i18n || (sudo apt-get update && sudo apt-get install -y libicu-dev)
       - name: Tests under ASan, LSan and UBSan
         run: just test-asan
+      - name: Tests of the QuickJS crate under ASan, LSan and UBSan
+        run: just test-quickjs-asan
       # Optimized builds lost the pool entries pushed while the pool drains (engine/mod.rs).
       - name: Pool tests in an optimized build under ASan
         run: just test-asan --release --test qjs_pool
