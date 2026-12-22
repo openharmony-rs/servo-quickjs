@@ -140,8 +140,8 @@ jobs:
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        # The second leg starts every runtime with call inlining on (Q85).
-        cflags: ["", "-DCONFIG_CALL_INLINING_BY_DEFAULT"]
+        # The second leg starts every runtime with call inlining (Q85) and native kernels (Q86) on.
+        cflags: ["", "-DCONFIG_CALL_INLINING_BY_DEFAULT -DCONFIG_NATIVE_KERNELS_BY_DEFAULT"]
     env:
       TEST262_CFLAGS: ${{ matrix.cflags }}
     steps:

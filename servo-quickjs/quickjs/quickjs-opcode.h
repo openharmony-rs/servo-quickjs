@@ -368,6 +368,7 @@ DEF( typeof_is_function, 1, 1, 1, none)
 DEF(dup_strict_eq_i32, 5, 1, 2, i32) /* Servo: dup push_i32 strict_eq, as in switch cases (Q75) */
 DEF(dup_strict_eq_atom, 5, 1, 2, atom) /* Servo: dup push_atom_value strict_eq (Q75) */
 DEF(call_method_char_code_at, 3, 2, 1, npop) /* Servo: call_method of a charCodeAt property, one argument (Q79) */
+DEF(  native_kernel, 5, 0, 0, u32) /* Servo: the native code of a known function, if it applies (Q86) */
 
 #undef DEF
 #undef def
