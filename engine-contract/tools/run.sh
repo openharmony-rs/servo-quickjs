@@ -28,6 +28,12 @@
 #                               mozjs-api-changes.{toml,tsv}, and servo-mozjs-api-usage.toml
 #   tools/run.sh prepare-mozjs-upgrade [--version X.Y.Z] [--skip-cargo-update]
 #                               scan, update both pins and Cargo.lock, then list the cases to edit
+#   tools/run.sh check-servo-mozjs-api-usage
+#                               servo-mozjs-api-usage.toml matches a fresh scan of Servo, and
+#                               Servo uses no todo entry that servo-mozjs-todo-allowlist.toml
+#                               does not list
+#   tools/run.sh check-servo-mozjs-todo-usage
+#                               the same todo check on the checked-in usage (no Servo needed)
 #   tools/run.sh check-contract-case-coverage
 #                               check the API inventory and Servo usage surface
 #   tools/run.sh check-quickjs-shim-fixes
@@ -113,8 +119,8 @@ materialize_servo_url() {
         # The scope scan reads only these paths. `ports` holds the OHOS-specific mozjs call
         # sites. `--no-checkout` avoids copying a local `file://` source's worktree, which may
         # contain build output (`target-sm` can run to hundreds of gigabytes). A network clone
-        # also skips blobs until sparse-checkout asks for them.
-        local -a clone_args=(--quiet --no-checkout)
+        # also skips blobs until sparse-checkout asks for them. The scan needs no history.
+        local -a clone_args=(--quiet --no-checkout --depth 1)
         if [[ "${url}" != file://* ]]; then
             clone_args+=(--filter=blob:none)
         fi
@@ -709,6 +715,7 @@ scan_servo_mozjs_api_usage() {
         --servo-dir "${servo_dir}" \
         --inventory "$(suite_file mozjs-api-snapshot.toml)" \
         --usage "$(suite_file servo-mozjs-api-usage.toml)" \
+        --todo-allowlist "$(suite_file servo-mozjs-todo-allowlist.toml)" \
         --mozjs-root "$(dirname "${mozjs_manifest}")/src" \
         --mozjs-sys-root "$(dirname "${mozjs_sys_manifest}")/src"
 }
@@ -723,9 +730,21 @@ check_servo_mozjs_api_usage() {
         --servo-dir "${servo_dir}" \
         --inventory "$(suite_file mozjs-api-snapshot.toml)" \
         --usage "$(suite_file servo-mozjs-api-usage.toml)" \
+        --todo-allowlist "$(suite_file servo-mozjs-todo-allowlist.toml)" \
         --mozjs-root "$(dirname "${mozjs_manifest}")/src" \
         --mozjs-sys-root "$(dirname "${mozjs_sys_manifest}")/src" \
         --check
+}
+
+# The checked-in usage needs no Servo checkout, so this runs on every push: Servo must not use a
+# `todo` entry (a panicking stub) that `servo-mozjs-todo-allowlist.toml` does not list.
+check_servo_mozjs_todo_usage() {
+    cd "${contract_dir}"
+    python3 "${contract_dir}/tools/scope_manifest.py" \
+        --inventory "$(suite_file mozjs-api-snapshot.toml)" \
+        --usage "$(suite_file servo-mozjs-api-usage.toml)" \
+        --todo-allowlist "$(suite_file servo-mozjs-todo-allowlist.toml)" \
+        --check-todo
 }
 
 report_mozjs_api_changes() {
@@ -1029,13 +1048,14 @@ case "${command}" in
     report-mozjs-api-changes) report_mozjs_api_changes "$@" ;;
     scan-servo-mozjs-api-usage) scan_servo_mozjs_api_usage ;;
     check-servo-mozjs-api-usage) check_servo_mozjs_api_usage ;;
+    check-servo-mozjs-todo-usage) check_servo_mozjs_todo_usage ;;
     check-contract-case-coverage) check_contract_case_coverage ;;
     check-quickjs-shim-fixes) check_quickjs_shim_fixes "$@" ;;
     run-tool-tests) run_tool_tests ;;
     check-rustfmt) check_rustfmt ;;
     run-contract-gate) run_all "$@" ;;
     *)
-        echo "usage: $0 {run-spidermonkey-contract|run-quickjs-contract|run-quickjs-against-golden|compare-engine-results|scan-mozjs-surface|prepare-mozjs-upgrade|check-servo-mozjs-api-usage|check-contract-case-coverage|check-quickjs-shim-fixes|run-tool-tests|check-rustfmt|run-contract-gate} [--case ID|--cases ID[,ID...]] [cargo test args...]" >&2
+        echo "usage: $0 {run-spidermonkey-contract|run-quickjs-contract|run-quickjs-against-golden|compare-engine-results|scan-mozjs-surface|prepare-mozjs-upgrade|check-servo-mozjs-api-usage|check-servo-mozjs-todo-usage|check-contract-case-coverage|check-quickjs-shim-fixes|run-tool-tests|check-rustfmt|run-contract-gate} [--case ID|--cases ID[,ID...]] [cargo test args...]" >&2
         echo "internal commands: scan-mozjs-api scan-servo-mozjs-api-usage generate-mozjs-api-snapshot check-mozjs-api-snapshot report-mozjs-api-changes" >&2
         exit 2
         ;;

@@ -246,16 +246,17 @@ class UpgradeReportTest(unittest.TestCase):
             os.path.join(self.out_dir, "mozjs-api-changes.toml"),
             "[manifest]\nchanges = 2\n\n"
             "[[change]]\n"
-            'kind = "signature"\nname = "UsedEverywhere"\nstatus = "implemented"\n\n'
+            'kind = "signature"\nname = "UsedEverywhere"\narity = 1\nsource = "jsapi"\n'
+            'status = "implemented"\n\n'
             "[[change]]\n"
-            'kind = "added"\nname = "UnusedNew"\nstatus = "todo"\n',
+            'kind = "added"\nname = "UnusedNew"\narity = 1\nsource = "jsapi"\nstatus = "todo"\n',
         )
         self.write(
             os.path.join(self.contract, "servo-mozjs-api-usage.toml"),
             "[scope]\nentries = 1\n\n"
             "[[entry]]\n"
-            'name = "UsedEverywhere"\nstatus = "implemented"\nmode = "direct"\n'
-            'provenance = ["components/script/x.rs:1"]\n',
+            'name = "UsedEverywhere"\narity = 1\nsource = "jsapi"\nstatus = "implemented"\n'
+            'mode = "direct"\nprovenance = ["components/script/x.rs:1"]\n',
         )
         self.write(
             os.path.join(self.contract, "property_test.rs"),

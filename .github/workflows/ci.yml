@@ -20,7 +20,7 @@ jobs:
     if: github.event_name != 'push'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -35,7 +35,7 @@ jobs:
   fmt:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: cargo fmt --all --check
       - run: cargo fmt --check
         working-directory: fuzz
@@ -45,7 +45,7 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: taiki-e/install-action@v2
         with:
           tool: just
@@ -71,7 +71,7 @@ jobs:
   contract:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: System ICU, for the Intl subset
         run: pkg-config --exists icu-i18n || (sudo apt-get update && sudo apt-get install -y libicu-dev)
       # `run.sh` runs the QuickJS leg with `--offline`, so the first run needs a populated cache.
@@ -106,10 +106,22 @@ jobs:
       - name: QuickJS contract against the SpiderMonkey golden records
         run: engine-contract/tools/run.sh run-quickjs-against-golden
 
+  # Only the checked-in files and Python: no Servo checkout and no engine build. The live Servo
+  # scan runs on a schedule in servo-usage.yml, so a Servo change cannot fail unrelated PRs.
+  contract-api:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: mozjs API snapshot matches the bindgen and the shim
+        run: engine-contract/tools/run.sh check-mozjs-api-snapshot
+      - name: Servo uses no todo mozjs entry outside the allowlist
+        if: ${{ !cancelled() }}
+        run: engine-contract/tools/run.sh check-servo-mozjs-todo-usage
+
   asan:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup toolchain install nightly --profile minimal --component rust-src
       - uses: taiki-e/install-action@v2
         with:
@@ -133,7 +145,7 @@ jobs:
   test262:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: taiki-e/install-action@v2
         with:
           tool: just
@@ -154,7 +166,7 @@ jobs:
   fuzz:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup toolchain install nightly --profile minimal
       - uses: taiki-e/install-action@v2
         with:
