@@ -64,8 +64,9 @@ struct Delazifications {
 /// What a `JS::FrontendContext*` points to.
 #[derive(Default)]
 struct FrontendContext {
-    /// The stack a compilation may use, from `SetNativeStackQuota`, measured from where the
-    /// compilation starts; QuickJS's default if 0.
+    /// The stack a compilation may use, from `SetNativeStackQuota`, measured from the base of the
+    /// calling thread's stack as SpiderMonkey measures it (from where the compilation starts where
+    /// the base is unknown); QuickJS's default if 0.
     stack_quota: usize,
     /// The script that failed to compile last.
     failed: Option<FailedCompilation>,
@@ -97,8 +98,8 @@ pub(crate) unsafe fn SetNativeStackQuota(
     (*(fc as *mut FrontendContext)).stack_quota = stackSize;
 }
 
-/// Nine tenths of the thread's stack: QuickJS measures the quota from where the compilation
-/// starts, which is near the top of the stack for the threads of `mozjs::offthread`.
+/// Nine tenths of the thread's stack, as in SpiderMonkey: the rest is left for the frames between
+/// the compiler's checks of the stack.
 pub(crate) unsafe fn ThreadStackQuotaForSize(stackSize: usize) -> root::JS::NativeStackSize {
     stackSize - stackSize / 10
 }
@@ -340,6 +341,27 @@ unsafe fn compile_utf16_with_context(
     }
 }
 
+/// The highest address of the calling thread's stack, where it starts, if known.
+fn thread_stack_base() -> Option<usize> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    unsafe {
+        let mut attr: libc::pthread_attr_t = std::mem::zeroed();
+        if libc::pthread_getattr_np(libc::pthread_self(), &mut attr) != 0 {
+            return None;
+        }
+        let (mut low, mut size) = (ptr::null_mut(), 0);
+        let found = libc::pthread_attr_getstack(&attr, &mut low, &mut size) == 0;
+        libc::pthread_attr_destroy(&mut attr);
+        found.then(|| low as usize + size)
+    }
+    #[cfg(target_vendor = "apple")]
+    unsafe {
+        Some(libc::pthread_get_stackaddr_np(libc::pthread_self()) as usize)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+    None
+}
+
 /// Compiles `source` in a runtime of its own, on the calling thread, to the bytecode of a global
 /// script or module, or to the type and message of the error compiling threw.
 unsafe fn compile(
@@ -362,9 +384,13 @@ unsafe fn compile(
     let result = if ctx.is_null() {
         Err(out_of_memory())
     } else {
-        // The quota is the compilation's, not the context's.
+        // The quota is the compilation's, not the context's, and counts from the base of the
+        // thread's stack (patch Q94 for an address).
         if stack_quota > 0 {
-            q::JS_SetMaxStackSize(rt, stack_quota);
+            match thread_stack_base() {
+                Some(base) => q::JS_SetStackLimit(rt, base.saturating_sub(stack_quota)),
+                None => q::JS_SetMaxStackSize(rt, stack_quota),
+            }
         }
         let fun = q::JS_Eval(
             ctx,
