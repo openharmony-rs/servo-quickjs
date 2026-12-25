@@ -1,0 +1,97 @@
+# Probe: do GitHub-hosted runners expose hardware performance counters?
+# Runs on a push to the branch pmu-probe. Not meant for main.
+name: PMU probe
+on:
+  workflow_dispatch:
+  push:
+    branches: [pmu-probe]
+permissions: {}
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04-arm, ubuntu-22.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Machine
+        run: |
+          uname -srm
+          lscpu | grep -E 'Model name|Vendor|Hypervisor|^CPU\(s\)' || true
+          echo "perf_event_paranoid: $(cat /proc/sys/kernel/perf_event_paranoid)"
+          echo "perf_user_access: $(cat /proc/sys/kernel/perf_user_access 2>/dev/null || echo n/a)"
+          echo "event sources: $(ls /sys/bus/event_source/devices | tr '\n' ' ')"
+          sudo dmesg | grep -i -E 'pmu|perfevents|perf_event' || echo "no PMU lines in dmesg"
+      - name: Counter
+        run: |
+          cat > probe.c <<'C'
+          #define _GNU_SOURCE
+          #include <errno.h>
+          #include <linux/perf_event.h>
+          #include <stdint.h>
+          #include <stdio.h>
+          #include <string.h>
+          #include <sys/ioctl.h>
+          #include <sys/syscall.h>
+          #include <unistd.h>
+
+          static int open_counter(uint64_t config)
+          {
+              struct perf_event_attr a;
+              memset(&a, 0, sizeof(a));
+              a.type = PERF_TYPE_HARDWARE;
+              a.size = sizeof(a);
+              a.config = config;
+              a.disabled = 1;
+              a.exclude_kernel = 1;
+              a.exclude_hv = 1;
+              return (int)syscall(SYS_perf_event_open, &a, 0, -1, -1, 0);
+          }
+
+          static uint64_t work(uint64_t n)
+          {
+              volatile uint64_t x = 1;
+              for (uint64_t i = 0; i < n; i++) {
+                  x = x * 6364136223846793005ULL + i;
+              }
+              return x;
+          }
+
+          static void measure(const char *name, uint64_t config)
+          {
+              int fd = open_counter(config);
+              if (fd < 0) {
+                  printf("%s: perf_event_open failed: %s\n", name, strerror(errno));
+                  return;
+              }
+              for (int r = 0; r < 5; r++) {
+                  uint64_t v = 0;
+                  ioctl(fd, PERF_EVENT_IOC_RESET, 0);
+                  ioctl(fd, PERF_EVENT_IOC_ENABLE, 0);
+                  work(100000000);
+                  ioctl(fd, PERF_EVENT_IOC_DISABLE, 0);
+                  if (read(fd, &v, sizeof(v)) != sizeof(v)) {
+                      printf("%s: read failed: %s\n", name, strerror(errno));
+                  } else {
+                      printf("%s run %d: %llu\n", name, r, (unsigned long long)v);
+                  }
+              }
+              close(fd);
+          }
+
+          int main(void)
+          {
+              measure("instructions", PERF_COUNT_HW_INSTRUCTIONS);
+              measure("cycles", PERF_COUNT_HW_CPU_CYCLES);
+              measure("branches", PERF_COUNT_HW_BRANCH_INSTRUCTIONS);
+              return 0;
+          }
+          C
+          cc -O1 -o probe probe.c
+          echo "== as the runner user"
+          ./probe
+          echo "== with perf_event_paranoid=-1"
+          sudo sysctl -w kernel.perf_event_paranoid=-1
+          ./probe
+          echo "== pinned, address randomisation off"
+          setarch "$(uname -m)" -R taskset -c 1 ./probe || echo "setarch or taskset failed"
