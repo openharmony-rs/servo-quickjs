@@ -99,6 +99,33 @@ STATIC_INIT = {
     "FalseHandleValue": handle_value("FALSE_VALUE"),
 }
 
+# QuickJS: documentation of the shim's, by function name, for functions whose contract bindgen's
+# output (which has none) does not show.
+BORROWED = (
+    "With `borrowBuffer` in `options`, the stencil reads its bytecode from the bytes of `range`,",
+    "which stay alive and unchanged until every reference to the stencil that the caller holds or",
+    "handed out is released, also on other threads; without it, the stencil copies the bytecode, as",
+    "`DecodeStencil_C`, `DecodeStencilOffThread_C` and `mozjs::quickjs::decode_stencil_with_source`",
+    "always do.",
+)
+INSTANTIATED = (
+    "QuickJS: a stencil without bytecode, or code of `cx`'s runtime to write it from, is compiled",
+    "again within the stack limit of `cx`'s runtime, at most nine tenths of the thread's stack where",
+    "the shim knows it; the instantiation throws when that compilation fails.",
+)
+DOCS = {
+    "DecodeStencil": ("QuickJS: decodes what `EncodeStencil_C` encoded.", "") + BORROWED,
+    "DecodeStencil1": ("QuickJS: `DecodeStencil` with a frontend context.", "") + BORROWED,
+    "EncodeStencil_C": (
+        "QuickJS: a stencil without bytecode, or code of `cx`'s runtime to write it from, is compiled",
+        "again within the stack limit of `cx`'s runtime, or QuickJS's default with a null `cx`, at most",
+        "nine tenths of the thread's stack where the shim knows it; the encoding returns `Failure` when",
+        "that compilation fails.",
+    ),
+    "InstantiateGlobalStencil": INSTANTIATED,
+    "InstantiateModuleStencil": INSTANTIATED,
+}
+
 # Built with `QJS_POOL_STATS=1`: each forwarding stub records which API function is running, and
 # whether it returns a raw GC pointer (see `src/engine/pool_stats.rs`).
 POOL_STATS = os.environ.get("QJS_POOL_STATS", "") not in ("", "0")
@@ -114,9 +141,10 @@ def convert_item(item, indent, implemented, stats):
         if re.search(r"(^|,)\s*\.\.\.\s*$", params):
             stats["variadic"] += 1
             return None
-        attrs = LINK_NAME.sub("", m.group("attrs"))
-        ret = m.group("ret") or ""
         name = m.group("name")
+        docs = "".join(f"{indent}/// {line}".rstrip() + "\n" for line in DOCS.get(name, ()))
+        attrs = docs + indent + LINK_NAME.sub("", m.group("attrs")).strip()
+        ret = m.group("ret") or ""
         stats["fn"] += 1
         # A name in both jsapi and glue (NewProxyObject) forwards only where the arity matches.
         if name in implemented and len(param_names(params)) in implemented[name]:

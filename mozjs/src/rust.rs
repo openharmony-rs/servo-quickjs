@@ -1501,17 +1501,19 @@ pub mod wrappers2 {
         (@inner $saved:tt <> ($($arg_sig_acc:tt)*) <> ($($arg_expr_acc:expr,)*) <> $arg:ident: $type:ty, $($rest:tt)*) => {
             wrap!(@inner $saved <> ($($arg_sig_acc)* , $arg: $type) <> ($($arg_expr_acc,)* $arg,) <> $($rest)*);
         };
-        (@inner ($module:tt: $func_name:ident -> $outtype:ty) <> (, $($args:tt)*) <> ($($argexprs:expr,)*) <> ) => {
+        // QuickJS: the wrappers take attributes, such as the documentation of the shim's rules.
+        (@inner ($module:tt: $(#[$attr:meta])* $func_name:ident -> $outtype:ty) <> (, $($args:tt)*) <> ($($argexprs:expr,)*) <> ) => {
+            $(#[$attr])*
             #[inline]
             pub unsafe fn $func_name($($args)*) -> $outtype {
                 $module::$func_name($($argexprs),*)
             }
         };
-        ($module:tt: pub fn $func_name:ident($($args:tt)*) -> $outtype:ty) => {
-            wrap!(@inner ($module: $func_name -> $outtype) <> () <> () <> $($args)* ,);
+        ($module:tt: $(#[$attr:meta])* pub fn $func_name:ident($($args:tt)*) -> $outtype:ty) => {
+            wrap!(@inner ($module: $(#[$attr])* $func_name -> $outtype) <> () <> () <> $($args)* ,);
         };
-        ($module:tt: pub fn $func_name:ident($($args:tt)*)) => {
-            wrap!($module: pub fn $func_name($($args)*) -> ());
+        ($module:tt: $(#[$attr:meta])* pub fn $func_name:ident($($args:tt)*)) => {
+            wrap!($module: $(#[$attr])* pub fn $func_name($($args)*) -> ());
         }
     }
 
