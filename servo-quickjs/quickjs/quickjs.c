@@ -42486,10 +42486,17 @@ static JSValue JS_ReadModuleRec(BCReaderState *s)
     return obj;
  fail:
     if (m) {
-        /* Servo: js_free_module_def() clears the record's module, but it does not run for a
-           module the context's list of modules still holds, as this one: clear it here */
-        if (s->script_or_module && s->script_or_module->module == m)
-            s->script_or_module->module = NULL;
+        /* Servo: off the context's list of modules, which would keep the partly read
+           module and what it read until the context is freed: it is freed here, and
+           js_free_module_def() clears the record's module. A number of entries read
+           before their array could be made counts none, as the array is null (Q92) */
+        if (!m->req_module_entries)
+            m->req_module_entries_count = 0;
+        if (!m->export_entries)
+            m->export_entries_count = 0;
+        if (!m->import_entries)
+            m->import_entries_count = 0;
+        JS_DetachModule(ctx, m);
         JS_FreeValue(ctx, JS_MKPTR(JS_TAG_MODULE, m));
     }
     return JS_EXCEPTION;
@@ -65798,6 +65805,18 @@ JS_BOOL JS_IsCModule(JSModuleDef *m)
 JSModuleDef *JS_FindLoadedModule(JSContext *ctx, JSAtom name)
 {
     return js_find_loaded_module(ctx, name);
+}
+
+/* Servo: takes a module off its context's list of modules and frees the list's
+   reference, so that the caller's is the last one (Q92) */
+void JS_DetachModule(JSContext *ctx, JSModuleDef *m)
+{
+    if (!m->link.next)
+        return;
+    list_del(&m->link);
+    m->link.prev = NULL;
+    m->link.next = NULL;
+    JS_FreeValue(ctx, JS_MKPTR(JS_TAG_MODULE, m));
 }
 
 /* Sets the module of every unresolved request reachable from 'm'. A module is

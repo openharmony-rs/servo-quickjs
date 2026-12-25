@@ -270,11 +270,15 @@ pub(crate) unsafe fn new_module_object(
 ) -> *mut root::JSObject {
     let class = classes(cx.rt).module;
     let obj = q::JS_NewObjectProtoClass(cx.qctx(), q::JS_NULL, class);
+    let m = module.ptr() as *mut q::JSModuleDef;
     if obj.tag() == q::JS_TAG_EXCEPTION {
+        // A module not linked yet goes with this reference, not with its context (patch Q92).
+        if q::JS_IsModuleLinked(m) == 0 {
+            q::JS_DetachModule(cx.qctx(), m);
+        }
         q::JS_FreeValueRT(cx.rt, module);
         return ptr::null_mut();
     }
-    let m = module.ptr() as *mut q::JSModuleDef;
     let count = if kind == ModuleKind::JavaScript {
         q::JS_GetModuleRequestCount(m) as usize
     } else {

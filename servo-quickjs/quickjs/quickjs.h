@@ -1188,6 +1188,10 @@ JS_BOOL JS_IsCModule(JSModuleDef *m);
 /* Servo: the first module of 'ctx' named 'name' (the file name of its code), like
    import.meta and import() find the calling module, or NULL */
 JSModuleDef *JS_FindLoadedModule(JSContext *ctx, JSAtom name);
+/* Servo: a context keeps every module it compiles or reads on a list until it is
+   freed. JS_DetachModule() takes 'm' off that list, so that it lives only as long
+   as the caller's reference. */
+void JS_DetachModule(JSContext *ctx, JSModuleDef *m);
 /* Servo: the file name of a compiled script (JS_TAG_FUNCTION_BYTECODE), or
    JS_ATOM_NULL */
 JSAtom JS_GetScriptFileName(JSContext *ctx, JSValueConst script);
