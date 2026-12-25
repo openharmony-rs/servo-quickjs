@@ -40897,9 +40897,9 @@ typedef enum BCTagEnum {
 } BCTagEnum;
 
 #ifdef CONFIG_DEBUGGER
-#define BC_VERSION 12 /* Servo: OP_breakpoint renumbered the opcodes after it (Q45), fused case tests (Q75), charCodeAt calls (Q79) */
+#define BC_VERSION 18 /* Servo: OP_breakpoint renumbered the opcodes after it (Q45), fused case tests (Q75), charCodeAt calls (Q79), local names of module exports (Q88) */
 #else
-#define BC_VERSION 11 /* Servo: fused case tests (Q75), charCodeAt calls (Q79); 7 and 8 were taken by builds with inline caches */
+#define BC_VERSION 17 /* Servo: fused case tests (Q75), charCodeAt calls (Q79), local names of module exports (Q88); 7 and 8 were taken by builds with inline caches, 13 to 16 by builds of unlanded patches */
 #endif
 
 typedef struct BCWriterState {
@@ -41337,6 +41337,8 @@ static int JS_WriteModule(BCWriterState *s, JSValueConst obj)
         bc_put_u8(s, me->export_type);
         if (me->export_type == JS_EXPORT_TYPE_LOCAL) {
             bc_put_leb128(s, me->u.local.var_idx);
+            /* Servo: js_resolve_export1() compares the local names of local exports too (Q88) */
+            bc_put_atom(s, me->local_name);
         } else {
             bc_put_leb128(s, me->u.req_module_idx);
             bc_put_atom(s, me->local_name);
@@ -42405,6 +42407,9 @@ static JSValue JS_ReadModuleRec(BCReaderState *s)
             me->export_type = v8;
             if (me->export_type == JS_EXPORT_TYPE_LOCAL) {
                 if (bc_get_leb128_int(s, &me->u.local.var_idx))
+                    goto fail;
+                /* Servo (Q88) */
+                if (bc_get_atom(s, &me->local_name))
                     goto fail;
             } else {
                 if (bc_get_leb128_int(s, &me->u.req_module_idx))
