@@ -2,13 +2,14 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! QuickJS shim: the code that a stencil compiled in its caller's realm keeps. The writes it
-//! defers run no script, leave a pending exception alone and give whole bytecode or none; it gives
-//! the code up once it has its bytecode, however it got it, and writes the code compiled for it
-//! whatever code of the script ends its collection, or nothing once that code is gone; released on
-//! another thread, it leaves the code to the runtime's next drain or GC; and the code has the
-//! caller's stack limit, and compiling the source again stays within the stack limit of the
-//! thread it is on.
+//! QuickJS shim: the code that a stencil compiled in its caller's realm keeps, a script's or a
+//! module's. The writes it defers run no script, leave a pending exception alone and give whole
+//! bytecode or none; it gives the code up once it has its bytecode, however it got it, and writes
+//! the code compiled for it whatever code of the script or module ends its collection, or nothing
+//! once that code is gone; released on another thread, it leaves the code to the runtime's next
+//! drain or GC; the code has the caller's stack limit, and compiling the source again stays within
+//! the stack limit of the thread it is on; and a module's collection ends with the module written
+//! through either of its handles, also after its link failed.
 
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -18,16 +19,21 @@ use std::sync::mpsc::channel;
 use mozjs::context::JSContext;
 use mozjs::glue::{EncodeStencilOffThread_C, EncodeStencil_C, FreeTranscodeBuffer};
 use mozjs::jsapi::JS::{CollectDelazificationsResult, TranscodeResult};
-use mozjs::jsapi::{self, AbortCollectingDelazifications, GCReason, JSObject, JSScript, Value};
+use mozjs::jsapi::{
+    self, AbortCollectingDelazifications, AbortCollectingDelazifications1, GCReason, JSObject,
+    JSScript, Value,
+};
 use mozjs::jsval::{Int32Value, PrivateValue, UndefinedValue};
 use mozjs::qjs;
 use mozjs::realm::AutoRealm;
 use mozjs::rooted;
 use mozjs::rust::wrappers2::{
-    Compile1, CompileGlobalScriptToStencil, CurrentGlobalOrNull, FinishCollectingDelazifications,
-    InstantiateGlobalStencil, JS_ClearPendingException, JS_ExecuteScript, JS_GetPendingException,
-    JS_IsExceptionPending, JS_SetNativeStackQuota, JS_SetPendingException, JS_SetProperty,
-    StartCollectingDelazifications,
+    Compile1, CompileGlobalScriptToStencil, CompileModule1, CompileModuleScriptToStencil,
+    CurrentGlobalOrNull, FinishCollectingDelazifications, FinishCollectingDelazifications1,
+    GetModuleScript, InstantiateGlobalStencil, InstantiateModuleStencil, JS_ClearPendingException,
+    JS_ExecuteScript, JS_GetPendingException, JS_IsExceptionPending, JS_SetNativeStackQuota,
+    JS_SetPendingException, JS_SetProperty, ModuleEvaluate, ModuleLink,
+    StartCollectingDelazifications, StartCollectingDelazifications1,
 };
 use mozjs::rust::{transform_str_to_source_text, CompileOptionsWrapper, Runtime, Stencil};
 
@@ -39,44 +45,118 @@ use stencil_common::{
 #[cfg(feature = "debugger")]
 use stencil_common::{debug, evaluate_in, new_debugger_global, UNDEBUG};
 
-/// A script, kept alive by the autorelease pool.
+/// A script or a module record, kept alive by the autorelease pool.
+#[derive(Clone, Copy)]
+enum Code {
+    Script(*mut JSScript),
+    Module(*mut JSObject),
+}
+
 fn instantiate(
     cx: &mut JSContext,
     options: &CompileOptionsWrapper,
     stencil: &Stencil,
-) -> *mut JSScript {
+    module: bool,
+) -> Code {
     let options = instantiate_options(options);
-    let script = unsafe { InstantiateGlobalStencil(cx, &options, **stencil, ptr::null_mut()) };
-    assert!(!script.is_null());
-    script
+    unsafe {
+        if module {
+            let record = InstantiateModuleStencil(cx, &options, **stencil, ptr::null_mut());
+            assert!(!record.is_null());
+            Code::Module(record)
+        } else {
+            let script = InstantiateGlobalStencil(cx, &options, **stencil, ptr::null_mut());
+            assert!(!script.is_null());
+            Code::Script(script)
+        }
+    }
 }
 
-fn start_collecting(cx: &mut JSContext, script: *mut JSScript, stencil: &Stencil) {
+fn start_collecting(cx: &mut JSContext, code: Code, stencil: &Stencil) {
     let mut collecting = CollectDelazificationsResult::NotSupported;
-    rooted!(&in(cx) let script = script);
-    assert!(unsafe {
-        StartCollectingDelazifications(cx, script.handle(), **stencil, &mut collecting)
-    });
+    unsafe {
+        match code {
+            Code::Script(script) => {
+                rooted!(&in(cx) let script = script);
+                assert!(StartCollectingDelazifications(
+                    cx,
+                    script.handle(),
+                    **stencil,
+                    &mut collecting
+                ));
+            }
+            Code::Module(record) => {
+                rooted!(&in(cx) let record = record);
+                assert!(StartCollectingDelazifications1(
+                    cx,
+                    record.handle(),
+                    **stencil,
+                    &mut collecting
+                ));
+            }
+        }
+    }
     assert_eq!(collecting, CollectDelazificationsResult::NewlyStarted);
 }
 
-fn run(cx: &mut JSContext, script: *mut JSScript) {
-    rooted!(&in(cx) let script = script);
+/// Runs a script, or links and evaluates a module that imports nothing.
+fn run(cx: &mut JSContext, code: Code) {
     rooted!(&in(cx) let mut rval = UndefinedValue());
-    assert!(unsafe { JS_ExecuteScript(cx, script.handle(), rval.handle_mut()) });
+    unsafe {
+        match code {
+            Code::Script(script) => {
+                rooted!(&in(cx) let script = script);
+                assert!(JS_ExecuteScript(cx, script.handle(), rval.handle_mut()));
+            }
+            Code::Module(record) => {
+                rooted!(&in(cx) let record = record);
+                assert!(ModuleLink(cx, record.handle()));
+                assert!(ModuleEvaluate(cx, record.handle(), rval.handle_mut()));
+            }
+        }
+    }
 }
 
-fn finish_collecting(cx: &mut JSContext, script: *mut JSScript) {
-    let mut finished = ptr::null_mut();
-    rooted!(&in(cx) let script = script);
+fn abort_collecting(code: Code) {
     unsafe {
-        assert!(FinishCollectingDelazifications(
-            cx,
-            script.handle(),
-            &mut finished
-        ));
+        match code {
+            Code::Script(script) => AbortCollectingDelazifications(script),
+            Code::Module(record) => AbortCollectingDelazifications1(record),
+        }
+    }
+}
+
+fn finish_collecting(cx: &mut JSContext, code: Code) {
+    let mut finished = ptr::null_mut();
+    unsafe {
+        match code {
+            Code::Script(script) => {
+                rooted!(&in(cx) let script = script);
+                assert!(FinishCollectingDelazifications(
+                    cx,
+                    script.handle(),
+                    &mut finished
+                ));
+            }
+            Code::Module(record) => {
+                rooted!(&in(cx) let record = record);
+                assert!(FinishCollectingDelazifications1(
+                    cx,
+                    record.handle(),
+                    &mut finished
+                ));
+            }
+        }
         jsapi::StencilRelease(finished);
     }
+}
+
+/// The script of a module record (`GetModuleScript`).
+fn module_script(cx: &mut JSContext, record: *mut JSObject) -> *mut JSScript {
+    rooted!(&in(cx) let record = record);
+    let script = unsafe { GetModuleScript(record.handle()) };
+    assert!(!script.is_null());
+    script
 }
 
 /// Takes the pending exception, as `String(exception)`.
@@ -114,58 +194,65 @@ fn default_stack_quota(cx: &mut JSContext) {
 /// with the quota back, it succeeds, with the same bytes.
 #[test]
 fn deferred_writes_run_no_script_and_keep_the_pending_exception() {
-    let source = format!(
-        "{}return 1;{}42",
-        "function f(){".repeat(240),
-        "}".repeat(240)
-    );
-    for step in ["encode", "abort", "finish"] {
-        for pending in [true, false] {
-            with_realm(|cx| unsafe {
-                let options =
-                    CompileOptionsWrapper::new(cx, c"https://example.com/deep.js".to_owned(), 1);
-                let own = encode(cx, *compile_in_own_runtime(&options, &source, false)).unwrap();
-                let stencil = compile(cx, &options, &source, false);
-                let script = instantiate(cx, &options, &stencil);
-                if step != "encode" {
-                    start_collecting(cx, script, &stencil);
-                }
-                run(cx, script);
-                evaluate(
-                    cx,
-                    "globalThis.seen = 0;\n\
-                     Object.defineProperty(InternalError.prototype, 'name', {\n\
-                       configurable: true, get() { seen++; return 'InternalError'; } });",
-                );
-                if pending {
-                    rooted!(&in(cx) let exception = Int32Value(88));
-                    JS_SetPendingException(
+    for module in [false, true] {
+        let source = format!(
+            "{}return 1;{}{}",
+            "function f(){".repeat(240),
+            "}".repeat(240),
+            if module { "export const x = 42;" } else { "42" }
+        );
+        for step in ["encode", "abort", "finish"] {
+            for pending in [true, false] {
+                with_realm(|cx| unsafe {
+                    let options = CompileOptionsWrapper::new(
                         cx,
-                        exception.handle(),
-                        jsapi::ExceptionStackBehavior::Capture,
+                        c"https://example.com/deep.js".to_owned(),
+                        1,
                     );
-                }
-                JS_SetNativeStackQuota(cx, 32_768, 32_768, 32_768);
-                let encoded = match step {
-                    "encode" => Some(encode(cx, *stencil)),
-                    "abort" => {
-                        AbortCollectingDelazifications(script);
-                        None
+                    let own =
+                        encode(cx, *compile_in_own_runtime(&options, &source, module)).unwrap();
+                    let stencil = compile(cx, &options, &source, module);
+                    let code = instantiate(cx, &options, &stencil, module);
+                    if step != "encode" {
+                        start_collecting(cx, code, &stencil);
                     }
-                    _ => {
-                        finish_collecting(cx, script);
-                        None
+                    run(cx, code);
+                    evaluate(
+                        cx,
+                        "globalThis.seen = 0;\n\
+                         Object.defineProperty(InternalError.prototype, 'name', {\n\
+                           configurable: true, get() { seen++; return 'InternalError'; } });",
+                    );
+                    if pending {
+                        rooted!(&in(cx) let exception = Int32Value(88));
+                        JS_SetPendingException(
+                            cx,
+                            exception.handle(),
+                            jsapi::ExceptionStackBehavior::Capture,
+                        );
                     }
-                };
-                default_stack_quota(cx);
-                let expected = pending.then(|| "88".to_owned());
-                assert_eq!(take_exception(cx), expected, "{step}");
-                assert_eq!(evaluate(cx, "seen").to_int32(), 0, "{step}");
-                if let Some(encoded) = encoded {
-                    assert_eq!(encoded, Err(TranscodeResult::Failure));
-                }
-                assert_eq!(encode(cx, *stencil), Ok(own), "{step}");
-            });
+                    JS_SetNativeStackQuota(cx, 32_768, 32_768, 32_768);
+                    let encoded = match step {
+                        "encode" => Some(encode(cx, *stencil)),
+                        "abort" => {
+                            abort_collecting(code);
+                            None
+                        }
+                        _ => {
+                            finish_collecting(cx, code);
+                            None
+                        }
+                    };
+                    default_stack_quota(cx);
+                    let expected = pending.then(|| "88".to_owned());
+                    assert_eq!(take_exception(cx), expected, "{step} module={module}");
+                    assert_eq!(evaluate(cx, "seen").to_int32(), 0, "{step} module={module}");
+                    if let Some(encoded) = encoded {
+                        assert_eq!(encoded, Err(TranscodeResult::Failure), "module={module}");
+                    }
+                    assert_eq!(encode(cx, *stencil), Ok(own), "{step} module={module}");
+                });
+            }
         }
     }
 }
@@ -179,71 +266,85 @@ fn stencils_give_their_code_up_once_they_have_their_bytecode() {
     let mut runtime = Runtime::new(engine());
     let cx = runtime.cx();
     let options = CompileOptionsWrapper::new(cx, c"https://example.com/k.js".to_owned(), 1);
-    let source = "var keep = function keep() { return globalThis; };";
-    for order in [
-        "first",
-        "encode",
-        "encode-on-another-thread",
-        "instantiate-encode",
-        "instantiate-twice",
-        "encode-instantiate",
-        "encode-on-another-thread-instantiate",
-        "instantiate-encode-on-another-thread",
-        "another-realm-first",
-    ] {
-        gc(cx);
-        let start = mozjs::quickjs::realm_count();
-        let stencil;
-        {
-            rooted!(&in(cx) let global = new_global(cx));
-            let mut realm = AutoRealm::new_from_handle(cx, global.handle());
-            let cx = &mut *realm;
-            stencil = compile(cx, &options, source, false);
-            match order {
-                "encode" => {
-                    encode(cx, *stencil).unwrap();
-                }
-                "encode-on-another-thread" => {
-                    encode_on_another_thread(&stencil);
-                }
-                "instantiate-encode" => {
-                    instantiate(cx, &options, &stencil);
-                    encode(cx, *stencil).unwrap();
-                }
-                "instantiate-twice" => {
-                    instantiate(cx, &options, &stencil);
-                    instantiate(cx, &options, &stencil);
-                }
-                "encode-instantiate" => {
-                    encode(cx, *stencil).unwrap();
-                    instantiate(cx, &options, &stencil);
-                }
-                "encode-on-another-thread-instantiate" => {
-                    encode_on_another_thread(&stencil);
-                    instantiate(cx, &options, &stencil);
-                }
-                "instantiate-encode-on-another-thread" => {
-                    instantiate(cx, &options, &stencil);
-                    encode_on_another_thread(&stencil);
-                }
-                "another-realm-first" => {
-                    rooted!(&in(cx) let other = new_global(cx));
-                    let mut other_realm = AutoRealm::new_from_handle(cx, other.handle());
-                    instantiate(&mut other_realm, &options, &stencil);
-                    drop(other_realm);
-                    instantiate(cx, &options, &stencil);
-                }
-                _ => {
-                    instantiate(cx, &options, &stencil);
+    for module in [false, true] {
+        let source = if module {
+            "export function keep() { return globalThis; }"
+        } else {
+            "var keep = function keep() { return globalThis; };"
+        };
+        for order in [
+            "first",
+            "encode",
+            "encode-on-another-thread",
+            "instantiate-encode",
+            "instantiate-twice",
+            "encode-instantiate",
+            "encode-on-another-thread-instantiate",
+            "instantiate-encode-on-another-thread",
+            "another-realm-first",
+        ] {
+            gc(cx);
+            let start = mozjs::quickjs::realm_count();
+            let stencil;
+            {
+                rooted!(&in(cx) let global = new_global(cx));
+                let mut realm = AutoRealm::new_from_handle(cx, global.handle());
+                let cx = &mut *realm;
+                stencil = compile(cx, &options, source, module);
+                match order {
+                    "encode" => {
+                        encode(cx, *stencil).unwrap();
+                    }
+                    "encode-on-another-thread" => {
+                        encode_on_another_thread(&stencil);
+                    }
+                    "instantiate-encode" => {
+                        instantiate(cx, &options, &stencil, module);
+                        encode(cx, *stencil).unwrap();
+                    }
+                    "instantiate-twice" => {
+                        instantiate(cx, &options, &stencil, module);
+                        instantiate(cx, &options, &stencil, module);
+                    }
+                    "encode-instantiate" => {
+                        encode(cx, *stencil).unwrap();
+                        instantiate(cx, &options, &stencil, module);
+                    }
+                    "encode-on-another-thread-instantiate" => {
+                        encode_on_another_thread(&stencil);
+                        instantiate(cx, &options, &stencil, module);
+                    }
+                    "instantiate-encode-on-another-thread" => {
+                        instantiate(cx, &options, &stencil, module);
+                        encode_on_another_thread(&stencil);
+                    }
+                    "another-realm-first" => {
+                        rooted!(&in(cx) let other = new_global(cx));
+                        let mut other_realm = AutoRealm::new_from_handle(cx, other.handle());
+                        instantiate(&mut other_realm, &options, &stencil, module);
+                        drop(other_realm);
+                        instantiate(cx, &options, &stencil, module);
+                    }
+                    _ => {
+                        instantiate(cx, &options, &stencil, module);
+                    }
                 }
             }
+            gc(cx);
+            let kept = mozjs::quickjs::realm_count() - start;
+            assert_eq!(
+                kept,
+                usize::from(order == "first"),
+                "{order} module={module}"
+            );
+            drop(stencil);
+            gc(cx);
+            assert_eq!(
+                mozjs::quickjs::realm_count(),
+                start,
+                "{order} module={module}"
+            );
         }
-        gc(cx);
-        let kept = mozjs::quickjs::realm_count() - start;
-        assert_eq!(kept, usize::from(order == "first"), "{order}");
-        drop(stencil);
-        gc(cx);
-        assert_eq!(mozjs::quickjs::realm_count(), start, "{order}");
     }
 }
 
@@ -262,66 +363,73 @@ fn stencils_released_on_another_thread_free_their_code_at_the_next_task() {
     let cx = runtime.cx();
     let rt = unsafe { jsapi::JS_GetRuntime(cx.raw_cx()) } as *mut qjs::JSRuntime;
     let options = CompileOptionsWrapper::new(cx, c"https://example.com/o.js".to_owned(), 1);
-    for encoded in [false, true] {
-        for point in [
-            "drain",
-            "gc",
-            "non-incremental",
-            "incremental",
-            "low-memory",
-            "maybe",
-            "compile",
-        ] {
-            gc(cx);
-            let start = mozjs::quickjs::realm_count();
-            let stencil;
-            {
-                rooted!(&in(cx) let global = new_global(cx));
-                let mut realm = AutoRealm::new_from_handle(cx, global.handle());
-                stencil = compile(&mut realm, &options, "var keep = 1;", false);
-                instantiate(&mut realm, &options, &stencil);
-            }
-            mozjs::quickjs::drain_autorelease_pool();
-            let kept = if encoded {
-                encode_on_another_thread(&stencil);
-                Some(stencil)
-            } else {
-                std::thread::spawn(move || drop(stencil)).join().unwrap();
-                None
-            };
-            unsafe {
-                match point {
-                    "drain" => mozjs::quickjs::drain_autorelease_pool(),
-                    "gc" => JS_GC(cx, GCReason::API),
-                    "non-incremental" => {
-                        PrepareForFullGC(cx);
-                        NonIncrementalGC(cx, jsapi::GCOptions::Normal, GCReason::API);
-                    }
-                    "incremental" => {
-                        StartIncrementalGC(
-                            cx,
-                            jsapi::GCOptions::Normal,
-                            GCReason::API,
-                            ptr::null(),
-                        );
-                        FinishIncrementalGC(cx, GCReason::API);
-                    }
-                    "low-memory" => {
-                        SetLowMemoryState(cx, true);
-                        SetLowMemoryState(cx, false);
-                    }
-                    "maybe" => JS_MaybeGC(cx),
-                    _ => drop(compile(cx, &options, "1", false)),
+    for module in [false, true] {
+        let source = if module {
+            "export const keep = 1;"
+        } else {
+            "var keep = 1;"
+        };
+        for encoded in [false, true] {
+            for point in [
+                "drain",
+                "gc",
+                "non-incremental",
+                "incremental",
+                "low-memory",
+                "maybe",
+                "compile",
+            ] {
+                gc(cx);
+                let start = mozjs::quickjs::realm_count();
+                let stencil;
+                {
+                    rooted!(&in(cx) let global = new_global(cx));
+                    let mut realm = AutoRealm::new_from_handle(cx, global.handle());
+                    stencil = compile(&mut realm, &options, source, module);
+                    instantiate(&mut realm, &options, &stencil, module);
                 }
-                // A collection that is no JSAPI call.
-                qjs::JS_RunGC(rt);
+                mozjs::quickjs::drain_autorelease_pool();
+                let kept = if encoded {
+                    encode_on_another_thread(&stencil);
+                    Some(stencil)
+                } else {
+                    std::thread::spawn(move || drop(stencil)).join().unwrap();
+                    None
+                };
+                unsafe {
+                    match point {
+                        "drain" => mozjs::quickjs::drain_autorelease_pool(),
+                        "gc" => JS_GC(cx, GCReason::API),
+                        "non-incremental" => {
+                            PrepareForFullGC(cx);
+                            NonIncrementalGC(cx, jsapi::GCOptions::Normal, GCReason::API);
+                        }
+                        "incremental" => {
+                            StartIncrementalGC(
+                                cx,
+                                jsapi::GCOptions::Normal,
+                                GCReason::API,
+                                ptr::null(),
+                            );
+                            FinishIncrementalGC(cx, GCReason::API);
+                        }
+                        "low-memory" => {
+                            SetLowMemoryState(cx, true);
+                            SetLowMemoryState(cx, false);
+                        }
+                        "maybe" => JS_MaybeGC(cx),
+                        _ => drop(compile(cx, &options, "1", false)),
+                    }
+                    // A collection that is no JSAPI call.
+                    qjs::JS_RunGC(rt);
+                }
+                assert_eq!(
+                    mozjs::quickjs::realm_count(),
+                    start,
+                    "{point} encoded={encoded} module={module}"
+                );
+                drop(kept);
             }
-            assert_eq!(
-                mozjs::quickjs::realm_count(),
-                start,
-                "{point} encoded={encoded}"
-            );
-            drop(kept);
         }
     }
 }
@@ -365,47 +473,52 @@ unsafe extern "C" fn end_collection_hook(
     true
 }
 
-/// Whatever code of a script ends its collection, a function of it, its eval or `Function` code
-/// (all of which share its [[ScriptOrModule]] record), the bytecode written, when it ends and not
-/// before, is that of the code compiled for the stencil: an encoding that cannot compile has the
-/// bytes of a compilation in a runtime of its own, and a stencil decoded from it runs the whole
-/// script again.
+/// Whatever code of a script or module ends its collection, a function of it, its eval or
+/// `Function` code (all of which share its [[ScriptOrModule]] record), the bytecode written, when it
+/// ends and not before, is that of the code compiled for the stencil: an encoding that cannot
+/// compile has the bytes of a compilation in a runtime of its own, and a stencil decoded from it
+/// runs the whole script again.
 #[test]
 fn collections_ended_through_any_code_of_the_script_write_the_script() {
-    for (how, import) in [
-        ("nested", "(function inner() { import('abc'); })();"),
-        ("eval", "eval(\"import('abc')\");"),
-        ("indirect-eval", "(0, eval)(\"import('abc')\");"),
-        ("function", "new Function(\"import('abc')\")();"),
-    ] {
-        for finish in [false, true] {
-            with_realm(|cx| unsafe {
-                let case = format!("{how} finish={finish}");
-                FINISH_IN_HOOK.set(finish);
-                jsapi::SetModuleLoadHook(
-                    jsapi::JS_GetRuntime(cx.raw_cx()),
-                    Some(end_collection_hook),
-                );
-                let options =
-                    CompileOptionsWrapper::new(cx, c"https://example.com/h.js".to_owned(), 1);
-                let source = format!("globalThis.hits = (globalThis.hits || 0) + 1; {import}");
-                let control =
-                    encode(cx, *compile_in_own_runtime(&options, &source, false)).unwrap();
-                let stencil = compile(cx, &options, &source, false);
-                let script = instantiate(cx, &options, &stencil);
-                start_collecting(cx, script, &stencil);
-                assert_eq!(encode_written(*stencil), Err(TranscodeResult::Failure));
-                let ended = ENDED_IN_HOOK.get();
-                run(cx, script);
-                assert_eq!(take_exception(cx), None, "{case}");
-                assert_eq!(ENDED_IN_HOOK.get() - ended, 1, "{case}");
-                let encoded = encode_written(*stencil).unwrap();
-                assert!(encoded == control, "{case}");
-                let decoded = decode(cx, &options, &encoded).unwrap();
-                let again = instantiate(cx, &options, &decoded);
-                run(cx, again);
-                assert_eq!(evaluate(cx, "hits").to_int32(), 2, "{case}");
-            });
+    for module in [false, true] {
+        for (how, import) in [
+            ("nested", "(function inner() { import('abc'); })();"),
+            ("eval", "eval(\"import('abc')\");"),
+            ("indirect-eval", "(0, eval)(\"import('abc')\");"),
+            ("function", "new Function(\"import('abc')\")();"),
+        ] {
+            for finish in [false, true] {
+                with_realm(|cx| unsafe {
+                    let case = format!("{how} finish={finish} module={module}");
+                    FINISH_IN_HOOK.set(finish);
+                    jsapi::SetModuleLoadHook(
+                        jsapi::JS_GetRuntime(cx.raw_cx()),
+                        Some(end_collection_hook),
+                    );
+                    let options =
+                        CompileOptionsWrapper::new(cx, c"https://example.com/h.js".to_owned(), 1);
+                    let source = format!(
+                        "globalThis.hits = (globalThis.hits || 0) + 1; {import}{}",
+                        if module { " export {};" } else { "" }
+                    );
+                    let control =
+                        encode(cx, *compile_in_own_runtime(&options, &source, module)).unwrap();
+                    let stencil = compile(cx, &options, &source, module);
+                    let code = instantiate(cx, &options, &stencil, module);
+                    start_collecting(cx, code, &stencil);
+                    assert_eq!(encode_written(*stencil), Err(TranscodeResult::Failure));
+                    let ended = ENDED_IN_HOOK.get();
+                    run(cx, code);
+                    assert_eq!(take_exception(cx), None, "{case}");
+                    assert_eq!(ENDED_IN_HOOK.get() - ended, 1, "{case}");
+                    let encoded = encode_written(*stencil).unwrap();
+                    assert!(encoded == control, "{case}");
+                    let decoded = decode(cx, &options, &encoded).unwrap();
+                    let again = instantiate(cx, &options, &decoded, module);
+                    run(cx, again);
+                    assert_eq!(evaluate(cx, "hits").to_int32(), 2, "{case}");
+                });
+            }
         }
     }
 }
@@ -423,9 +536,9 @@ fn collections_ended_after_the_scripts_code_is_gone_write_nothing() {
             let source = "globalThis.later = function inner() { import('abc'); };";
             let control = encode(cx, *compile_in_own_runtime(&options, source, false)).unwrap();
             let stencil = compile(cx, &options, source, false);
-            let script = instantiate(cx, &options, &stencil);
-            start_collecting(cx, script, &stencil);
-            run(cx, script);
+            let code = instantiate(cx, &options, &stencil, false);
+            start_collecting(cx, code, &stencil);
+            run(cx, code);
             // Only the autorelease pool held the script's code.
             gc(cx);
             assert_eq!(encode_written(*stencil), Err(TranscodeResult::Failure));
@@ -439,9 +552,14 @@ fn collections_ended_after_the_scripts_code_is_gone_write_nothing() {
     }
 }
 
-/// Arrays nested `depth` deep.
-fn nested(depth: usize) -> String {
-    format!("var nested = {}1{};", "[".repeat(depth), "]".repeat(depth))
+/// Arrays nested `depth` deep, in a script or a module.
+fn nested(depth: usize, module: bool) -> String {
+    format!(
+        "{} nested = {}1{};",
+        if module { "export const" } else { "var" },
+        "[".repeat(depth),
+        "]".repeat(depth)
+    )
 }
 
 /// Compiles `source` with a native stack quota of 64 KiB, directly or (`stencil`) to a stencil
@@ -450,15 +568,23 @@ fn compile_on_a_small_stack(
     cx: &mut JSContext,
     options: &CompileOptionsWrapper,
     source: &str,
+    module: bool,
     stencil: bool,
 ) -> (bool, Option<String>) {
     let mut text = transform_str_to_source_text(source);
     let compiled = unsafe {
         JS_SetNativeStackQuota(cx, 65_536, 65_536, 65_536);
-        let compiled = if stencil {
-            !Stencil::from_raw(CompileGlobalScriptToStencil(cx, options.ptr, &mut text)).is_null()
-        } else {
-            !Compile1(cx, options.ptr, &mut text).is_null()
+        let compiled = match (stencil, module) {
+            (false, false) => !Compile1(cx, options.ptr, &mut text).is_null(),
+            (false, true) => !CompileModule1(cx, options.ptr, &mut text).is_null(),
+            (true, false) => {
+                !Stencil::from_raw(CompileGlobalScriptToStencil(cx, options.ptr, &mut text))
+                    .is_null()
+            }
+            (true, true) => {
+                !Stencil::from_raw(CompileModuleScriptToStencil(cx, options.ptr, &mut text))
+                    .is_null()
+            }
         };
         default_stack_quota(cx);
         compiled
@@ -474,18 +600,28 @@ fn compile_on_a_small_stack(
 fn stencils_compile_with_the_callers_stack_limit() {
     with_realm(|cx| {
         let options = CompileOptionsWrapper::new(cx, c"https://example.com/s.js".to_owned(), 1);
-        let rejected = (0..13)
-            .map(|k| 1 << k)
-            .find(|&depth| !compile_on_a_small_stack(cx, &options, &nested(depth), false).0)
-            .expect("nesting that a small stack rejects");
-        for depth in [rejected / 2, rejected] {
-            let direct = compile_on_a_small_stack(cx, &options, &nested(depth), false);
-            let staged = compile_on_a_small_stack(cx, &options, &nested(depth), true);
-            assert_eq!(staged, direct, "{depth}");
-            let expected = (depth == rejected).then(|| "SyntaxError: stack overflow".to_owned());
-            assert_eq!(direct, (expected.is_none(), expected), "{depth}");
+        for module in [false, true] {
+            let rejected = (0..13)
+                .map(|k| 1 << k)
+                .find(|&depth| {
+                    !compile_on_a_small_stack(cx, &options, &nested(depth, module), module, false).0
+                })
+                .expect("nesting that a small stack rejects");
+            for depth in [rejected / 2, rejected] {
+                let source = nested(depth, module);
+                let direct = compile_on_a_small_stack(cx, &options, &source, module, false);
+                let staged = compile_on_a_small_stack(cx, &options, &source, module, true);
+                assert_eq!(staged, direct, "{depth} module={module}");
+                let expected =
+                    (depth == rejected).then(|| "SyntaxError: stack overflow".to_owned());
+                assert_eq!(
+                    direct,
+                    (expected.is_none(), expected),
+                    "{depth} module={module}"
+                );
+            }
+            compile_in_own_runtime(&options, &nested(rejected, module), module);
         }
-        compile_in_own_runtime(&options, &nested(rejected), false);
     });
 }
 
@@ -494,35 +630,42 @@ fn stencils_compile_with_the_callers_stack_limit() {
 /// which reads the bytecode (written by an encoding in between), rejects.
 #[test]
 fn first_instantiations_need_no_stack_for_reading() {
-    with_realm(|cx| unsafe {
-        let options = CompileOptionsWrapper::new(cx, c"https://example.com/r.js".to_owned(), 1);
-        let source = format!(
-            "{}return 1;{}",
-            "function f(){".repeat(240),
-            "}".repeat(240)
-        );
-        let stencil = compile(cx, &options, &source, false);
-        let instantiated: Vec<_> = (0..2)
-            .map(|i| {
-                if i == 1 {
-                    encode(cx, *stencil).unwrap();
-                }
-                JS_SetNativeStackQuota(cx, 32_768, 32_768, 32_768);
-                let options = instantiate_options(&options);
-                let instantiated =
-                    !InstantiateGlobalStencil(cx, &options, *stencil, ptr::null_mut()).is_null();
-                default_stack_quota(cx);
-                (instantiated, take_exception(cx))
-            })
-            .collect();
-        assert_eq!(
-            instantiated,
-            [
-                (true, None),
-                (false, Some("InternalError: stack overflow".to_owned()))
-            ]
-        );
-    });
+    for module in [false, true] {
+        with_realm(|cx| unsafe {
+            let options = CompileOptionsWrapper::new(cx, c"https://example.com/r.js".to_owned(), 1);
+            let source = format!(
+                "{}return 1;{}{}",
+                "function f(){".repeat(240),
+                "}".repeat(240),
+                if module { "export {};" } else { "" }
+            );
+            let stencil = compile(cx, &options, &source, module);
+            let instantiated: Vec<_> = (0..2)
+                .map(|i| {
+                    if i == 1 {
+                        encode(cx, *stencil).unwrap();
+                    }
+                    JS_SetNativeStackQuota(cx, 32_768, 32_768, 32_768);
+                    let options = instantiate_options(&options);
+                    let instantiated = if module {
+                        !InstantiateModuleStencil(cx, &options, *stencil, ptr::null_mut()).is_null()
+                    } else {
+                        !InstantiateGlobalStencil(cx, &options, *stencil, ptr::null_mut()).is_null()
+                    };
+                    default_stack_quota(cx);
+                    (instantiated, take_exception(cx))
+                })
+                .collect();
+            assert_eq!(
+                instantiated,
+                [
+                    (true, None),
+                    (false, Some("InternalError: stack overflow".to_owned()))
+                ],
+                "module={module}"
+            );
+        });
+    }
 }
 
 /// The environment variable that gives a test the case to run in a process of its own.
@@ -559,23 +702,27 @@ fn in_processes(test: &str, cases: &[String]) -> Vec<String> {
 /// The stack of the threads that compile a stencil again in `DeepCase`s.
 const SMALL_STACK: usize = 256 << 10;
 
-/// A case of a stencil compiled again on a thread with `SMALL_STACK`: whether it nests too deep
-/// for that stack (functions 1000 deep, else arrays 10 deep for "set" and 60 deep otherwise), and
-/// for an encoding whether its frontend context has the quota for a quarter of that stack ("set",
-/// "mid"), none ("unset"), is a null context ("null"), or a context of a runtime without a quota
-/// ("context"); an instantiation's runtime has three quarters of that stack, or 32 KiB ("mid").
+/// A case of a stencil compiled again on a thread with `SMALL_STACK`: whether it is a module,
+/// whether it nests too deep for that stack (functions 1000 deep, else arrays 10 deep for "set" and
+/// 60 deep otherwise), and for an encoding whether its frontend context has the quota for a quarter
+/// of that stack ("set", "mid"), none ("unset"), is a null context ("null"), or a context of a
+/// runtime without a quota ("context"); an instantiation's runtime has three quarters of that
+/// stack, or 32 KiB ("mid").
 struct DeepCase {
+    module: bool,
     deep: bool,
     mode: String,
 }
 
 impl DeepCase {
-    /// The cases of `modes`, each for a script that fits and one that nests too deep.
+    /// The cases of `modes`, each for a script and a module that fit and that nest too deep.
     fn all(modes: &[&str]) -> Vec<String> {
         let mut cases = Vec::new();
         for mode in modes {
-            for deep in [false, true] {
-                cases.push(format!("{deep} {mode}"));
+            for module in [false, true] {
+                for deep in [false, true] {
+                    cases.push(format!("{module} {deep} {mode}"));
+                }
             }
         }
         cases
@@ -584,13 +731,14 @@ impl DeepCase {
     fn parse(case: &str) -> DeepCase {
         let fields: Vec<&str> = case.split(' ').collect();
         DeepCase {
-            deep: fields[0] == "true",
-            mode: fields[1].to_owned(),
+            module: fields[0] == "true",
+            deep: fields[1] == "true",
+            mode: fields[2].to_owned(),
         }
     }
 
     fn source(&self) -> String {
-        if self.deep {
+        let nested = if self.deep {
             format!(
                 "{}return 1;{}",
                 "function f(){".repeat(1000),
@@ -599,6 +747,11 @@ impl DeepCase {
         } else {
             let depth = if self.mode == "set" { 10 } else { 60 };
             format!("var a = {}1{};", "[".repeat(depth), "]".repeat(depth))
+        };
+        if self.module {
+            format!("{nested}\nexport {{}};")
+        } else {
+            nested
         }
     }
 }
@@ -607,6 +760,7 @@ impl DeepCase {
 /// calls `then` there with the stencil and the encoding of another one compiled so.
 fn compiled_deep(case: &DeepCase, then: impl FnOnce(Stencil, Vec<u8>) -> String + Send) -> String {
     let source = case.source();
+    let module = case.module;
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(64 << 20)
@@ -619,8 +773,8 @@ fn compiled_deep(case: &DeepCase, then: impl FnOnce(Stencil, Vec<u8>) -> String 
                 rooted!(&in(cx) let global = new_global(cx));
                 let mut realm = AutoRealm::new_from_handle(cx, global.handle());
                 let cx = &mut *realm;
-                let stencil = compile(cx, &options, &source, false);
-                let again = compile(cx, &options, &source, false);
+                let stencil = compile(cx, &options, &source, module);
+                let again = compile(cx, &options, &source, module);
                 let control = encode(cx, *again).unwrap();
                 then(stencil, control)
             })
@@ -715,7 +869,7 @@ fn off_thread_encodings_compile_within_the_frontend_contexts_quota() {
 fn instantiations_in_other_runtimes_compile_within_their_quota() {
     if let Ok(case) = std::env::var(CASE) {
         let case = DeepCase::parse(&case);
-        let mid = case.mode == "mid";
+        let (module, mid) = (case.module, case.mode == "mid");
         let result = compiled_deep(&case, |stencil, _| {
             std::thread::Builder::new()
                 .stack_size(SMALL_STACK)
@@ -737,9 +891,13 @@ fn instantiations_in_other_runtimes_compile_within_their_quota() {
                         if mid {
                             JS_SetNativeStackQuota(cx, 32 << 10, 32 << 10, 32 << 10);
                         }
-                        let instantiated =
+                        let instantiated = if module {
+                            !InstantiateModuleStencil(cx, &options, *stencil, ptr::null_mut())
+                                .is_null()
+                        } else {
                             !InstantiateGlobalStencil(cx, &options, *stencil, ptr::null_mut())
-                                .is_null();
+                                .is_null()
+                        };
                         JS_SetNativeStackQuota(cx, quota, quota, quota);
                         instantiated
                     };
@@ -784,16 +942,26 @@ fn malloc_size(rt: *mut qjs::JSRuntime) -> usize {
     }
 }
 
-/// Whether a write of `script` itself works now, as the write the stencil defers would; it leaves
+/// Whether a write of `code` itself works now, as the write the stencil defers would; it leaves
 /// no exception.
-fn writes_whole(script: *mut JSScript) -> bool {
+fn writes_whole(cx: &mut JSContext, code: Code) -> bool {
+    let script = match code {
+        Code::Script(script) => script,
+        Code::Module(record) => module_script(cx, record),
+    };
     let script = qjs::JSValue::mkptr(qjs::JS_TAG_FUNCTION_BYTECODE, script as _);
     unsafe {
+        let value = match code {
+            Code::Script(_) => script,
+            Code::Module(_) => {
+                qjs::JSValue::mkptr(qjs::JS_TAG_MODULE, qjs::JS_GetScriptModule(script) as _)
+            }
+        };
         let realm = qjs::JS_GetScriptRealm(script);
         assert!(!realm.is_null());
         let mut len = 0;
         let flags = qjs::JS_WRITE_OBJ_BYTECODE | qjs::JS_WRITE_OBJ_NO_SOURCE_TEXT;
-        let written = qjs::JS_WriteObject(realm, &mut len, script, flags as i32);
+        let written = qjs::JS_WriteObject(realm, &mut len, value, flags as i32);
         if !written.is_null() {
             qjs::js_free(realm, written as *mut c_void);
         }
@@ -803,12 +971,12 @@ fn writes_whole(script: *mut JSScript) -> bool {
     }
 }
 
-/// Compiles, instantiates and runs a script in a new realm, with a name whose atom has a high
-/// index (`atoms`) or a 256 KiB string, starts a collection for Abort and Finish, and makes `step`
-/// with `extra` bytes of memory left. Checks that this leaves no exception and that the stencil
-/// then encodes to the bytes of a compilation in a runtime of its own, and returns whether a write
-/// of the code itself worked at that limit.
-fn deferred_write_under_a_limit(step: &str, atoms: bool, extra: usize) -> bool {
+/// Compiles, instantiates and runs a script or module in a new realm, with a name whose atom has a
+/// high index (`atoms`) or a 256 KiB string, starts a collection for Abort and Finish, and makes
+/// `step` with `extra` bytes of memory left. Checks that this leaves no exception and that the
+/// stencil then encodes to the bytes of a compilation in a runtime of its own, and returns whether
+/// a write of the code itself worked at that limit.
+fn deferred_write_under_a_limit(module: bool, step: &str, atoms: bool, extra: usize) -> bool {
     let mut whole = false;
     with_realm(|cx| unsafe {
         let rt = jsapi::JS_GetRuntime(cx.raw_cx()) as *mut qjs::JSRuntime;
@@ -821,31 +989,34 @@ fn deferred_write_under_a_limit(step: &str, atoms: bool, extra: usize) -> bool {
         } else {
             c"https://example.com/limit.js"
         };
-        let source = if atoms {
+        let mut source = if atoms {
             "1;".to_owned()
         } else {
             format!("globalThis.value = '{}';", "a".repeat(1 << 18))
         };
-        let options = CompileOptionsWrapper::new(cx, name.to_owned(), 1);
-        let control = encode(cx, *compile_in_own_runtime(&options, &source, false)).unwrap();
-        let stencil = compile(cx, &options, &source, false);
-        let script = instantiate(cx, &options, &stencil);
-        if step != "encode" {
-            start_collecting(cx, script, &stencil);
+        if module {
+            source += "export {};";
         }
-        run(cx, script);
-        let case = format!("{step} atoms={atoms} +{extra}");
+        let options = CompileOptionsWrapper::new(cx, name.to_owned(), 1);
+        let control = encode(cx, *compile_in_own_runtime(&options, &source, module)).unwrap();
+        let stencil = compile(cx, &options, &source, module);
+        let code = instantiate(cx, &options, &stencil, module);
+        if step != "encode" {
+            start_collecting(cx, code, &stencil);
+        }
+        run(cx, code);
+        let case = format!("{step} module={module} atoms={atoms} +{extra}");
         assert!(!JS_IsExceptionPending(cx), "{case}");
         qjs::JS_SetMemoryLimit(rt, malloc_size(rt) + extra);
-        whole = writes_whole(script);
+        whole = writes_whole(cx, code);
         let encoded = match step {
             "encode" => Some(encode(cx, *stencil)),
             "abort" => {
-                AbortCollectingDelazifications(script);
+                abort_collecting(code);
                 None
             }
             _ => {
-                finish_collecting(cx, script);
+                finish_collecting(cx, code);
                 None
             }
         };
@@ -863,22 +1034,24 @@ fn deferred_write_under_a_limit(step: &str, atoms: bool, extra: usize) -> bool {
 /// runtime of its own, written from the code or, when that failed, compiled again.
 #[test]
 fn deferred_writes_under_a_memory_limit_give_whole_bytecode() {
-    for step in ["encode", "abort", "finish"] {
-        for atoms in [false, true] {
-            let at = |extra| deferred_write_under_a_limit(step, atoms, extra);
-            assert!(!at(0), "{step} atoms={atoms}");
-            let (mut failing, mut working) = (0, 1024);
-            while !at(working) {
-                failing = working;
-                working *= 2;
-                assert!(working < 1 << 26, "{step} atoms={atoms}");
-            }
-            while working - failing > 16 {
-                let middle = failing + (working - failing) / 2;
-                if at(middle) {
-                    working = middle;
-                } else {
-                    failing = middle;
+    for module in [false, true] {
+        for step in ["encode", "abort", "finish"] {
+            for atoms in [false, true] {
+                let at = |extra| deferred_write_under_a_limit(module, step, atoms, extra);
+                assert!(!at(0), "{step} module={module} atoms={atoms}");
+                let (mut failing, mut working) = (0, 1024);
+                while !at(working) {
+                    failing = working;
+                    working *= 2;
+                    assert!(working < 1 << 26, "{step} module={module} atoms={atoms}");
+                }
+                while working - failing > 16 {
+                    let middle = failing + (working - failing) / 2;
+                    if at(middle) {
+                        working = middle;
+                    } else {
+                        failing = middle;
+                    }
                 }
             }
         }
@@ -894,91 +1067,249 @@ fn deferred_writes_under_a_memory_limit_give_whole_bytecode() {
 /// stencils (also when one of them ends its collection, "debugger-end") so keep no realm alive.
 #[test]
 fn stencils_that_only_other_runtimes_instantiate_give_their_code_up() {
-    let source = "var keep = function keep() { return globalThis; };";
     let mut cases = vec!["read", "start"];
     if cfg!(feature = "debugger") {
         cases.extend(["debugger", "debugger-end"]);
     }
-    for how in cases {
-        let (to_second, from_first) = channel::<Option<Stencil>>();
-        let (to_first, from_second) = channel::<Option<Stencil>>();
-        let ends = [(to_second, from_second), (to_first, from_first)];
-        let threads: Vec<_> = ends
-            .into_iter()
-            .enumerate()
-            .map(|(index, (send, receive))| {
-                std::thread::spawn(move || {
-                    // Waits for the other thread, or fails once it is gone.
-                    let meet = || {
-                        let _ = send.send(None);
-                        assert!(receive.recv().unwrap().is_none());
-                    };
-                    let mut runtime = Runtime::new(engine());
-                    let cx = runtime.cx();
-                    let options =
-                        CompileOptionsWrapper::new(cx, c"https://example.com/x.js".to_owned(), 1);
-                    let own = encode(cx, *compile_in_own_runtime(&options, source, false)).unwrap();
-                    #[cfg(feature = "debugger")]
-                    let debugger = new_debugger_global(cx);
-                    gc(cx);
-                    let start = mozjs::quickjs::realm_count();
-                    let mine;
-                    {
-                        rooted!(&in(cx) let global = new_global(cx));
-                        let (local, other) = {
-                            let mut realm = AutoRealm::new_from_handle(cx, global.handle());
-                            mine = compile(&mut realm, &options, source, false);
-                            let local = compile(&mut realm, &options, source, false);
-                            send.send(Some(held(*mine))).unwrap();
-                            (local, receive.recv().unwrap().unwrap())
+    for module in [false, true] {
+        let source = if module {
+            "export function keep() { return globalThis; }"
+        } else {
+            "var keep = function keep() { return globalThis; };"
+        };
+        for &how in &cases {
+            let (to_second, from_first) = channel::<Option<Stencil>>();
+            let (to_first, from_second) = channel::<Option<Stencil>>();
+            let ends = [(to_second, from_second), (to_first, from_first)];
+            let threads: Vec<_> = ends
+                .into_iter()
+                .enumerate()
+                .map(|(index, (send, receive))| {
+                    std::thread::spawn(move || {
+                        // Waits for the other thread, or fails once it is gone.
+                        let meet = || {
+                            let _ = send.send(None);
+                            assert!(receive.recv().unwrap().is_none());
                         };
+                        let mut runtime = Runtime::new(engine());
+                        let cx = runtime.cx();
+                        let options = CompileOptionsWrapper::new(
+                            cx,
+                            c"https://example.com/x.js".to_owned(),
+                            1,
+                        );
+                        let own =
+                            encode(cx, *compile_in_own_runtime(&options, source, module)).unwrap();
                         #[cfg(feature = "debugger")]
-                        if how.starts_with("debugger") {
-                            debug(cx, debugger, global.get());
-                        }
+                        let debugger = new_debugger_global(cx);
+                        gc(cx);
+                        let start = mozjs::quickjs::realm_count();
+                        let mine;
                         {
-                            let mut realm = AutoRealm::new_from_handle(cx, global.handle());
-                            let cx = &mut *realm;
-                            let met = if how == "start" { &local } else { &other };
-                            let script = instantiate(cx, &options, met);
-                            let hand_overs = mozjs::quickjs::stencil_hand_overs(*other);
-                            assert_eq!(hand_overs, usize::from(how != "start"), "{how}");
-                            start_collecting(cx, script, &other);
-                            assert_eq!(mozjs::quickjs::stencil_hand_overs(*other), 1);
-                            meet();
-                            run(cx, script);
-                            if how == "debugger-end" && index == 0 {
-                                unsafe { AbortCollectingDelazifications(script) };
-                                let code =
-                                    qjs::JSValue::mkptr(qjs::JS_TAG_FUNCTION_BYTECODE, script as _);
-                                assert!(unsafe { qjs::JS_GetScriptHostData(code) }.is_null());
+                            rooted!(&in(cx) let global = new_global(cx));
+                            let (local, other) = {
+                                let mut realm = AutoRealm::new_from_handle(cx, global.handle());
+                                mine = compile(&mut realm, &options, source, module);
+                                let local = compile(&mut realm, &options, source, module);
+                                send.send(Some(held(*mine))).unwrap();
+                                (local, receive.recv().unwrap().unwrap())
+                            };
+                            #[cfg(feature = "debugger")]
+                            if how.starts_with("debugger") {
+                                debug(cx, debugger, global.get());
+                            }
+                            {
+                                let mut realm = AutoRealm::new_from_handle(cx, global.handle());
+                                let cx = &mut *realm;
+                                let met = if how == "start" { &local } else { &other };
+                                let code = instantiate(cx, &options, met, module);
+                                let hand_overs = mozjs::quickjs::stencil_hand_overs(*other);
+                                assert_eq!(hand_overs, usize::from(how != "start"), "{how}");
+                                start_collecting(cx, code, &other);
+                                assert_eq!(mozjs::quickjs::stencil_hand_overs(*other), 1);
+                                meet();
+                                run(cx, code);
+                                if how == "debugger-end" && index == 0 {
+                                    abort_collecting(code);
+                                    let script = match code {
+                                        Code::Script(script) => script,
+                                        Code::Module(record) => module_script(cx, record),
+                                    };
+                                    let script = qjs::JSValue::mkptr(
+                                        qjs::JS_TAG_FUNCTION_BYTECODE,
+                                        script as _,
+                                    );
+                                    assert!(unsafe { qjs::JS_GetScriptHostData(script) }.is_null());
+                                }
+                            }
+                            #[cfg(feature = "debugger")]
+                            if how.starts_with("debugger") {
+                                evaluate_in(cx, debugger, UNDEBUG);
                             }
                         }
-                        #[cfg(feature = "debugger")]
-                        if how.starts_with("debugger") {
-                            evaluate_in(cx, debugger, UNDEBUG);
+                        meet();
+                        // Only a read in the other runtime compiled the source; else this
+                        // runtime's next tidy point writes the bytecode from the code.
+                        if how != "read" {
+                            assert_eq!(encode_written(*mine), Err(TranscodeResult::Failure));
                         }
-                    }
-                    meet();
-                    // Only a read in the other runtime compiled the source; else this runtime's
-                    // next tidy point writes the bytecode from the code.
-                    if how != "read" {
-                        assert_eq!(encode_written(*mine), Err(TranscodeResult::Failure));
-                    }
-                    unsafe { mozjs::rust::wrappers2::JS_MaybeGC(cx) };
-                    assert!(encode_written(*mine) == Ok(own), "{how}");
-                    drop(mine);
-                    gc(cx);
-                    let kept = mozjs::quickjs::realm_count() - start;
-                    meet();
-                    kept
+                        unsafe { mozjs::rust::wrappers2::JS_MaybeGC(cx) };
+                        assert!(encode_written(*mine) == Ok(own), "{how}");
+                        drop(mine);
+                        gc(cx);
+                        let kept = mozjs::quickjs::realm_count() - start;
+                        meet();
+                        kept
+                    })
                 })
-            })
-            .collect();
-        for thread in threads {
-            assert_eq!(thread.join().unwrap(), 0, "{how}");
+                .collect();
+            for thread in threads {
+                assert_eq!(thread.join().unwrap(), 0, "module={module} {how}");
+            }
         }
     }
+}
+
+/// A module whose link failed under a memory limit, which can leave it without the closure of its
+/// code, still encodes whole: QuickJS writes no module without its code (patch Q89), so the
+/// encoding compiles the source again and is that of a compilation in a runtime of its own.
+#[test]
+fn modules_whose_link_failed_under_a_memory_limit_encode_whole() {
+    let source: String = (0..4000)
+        .map(|i| format!("export let v{i} = {i};\n"))
+        .collect();
+    for extra in (0..200_000).step_by(16_384) {
+        with_realm(|cx| unsafe {
+            let rt = jsapi::JS_GetRuntime(cx.raw_cx()) as *mut qjs::JSRuntime;
+            let options = CompileOptionsWrapper::new(cx, c"https://example.com/l.js".to_owned(), 1);
+            let control = encode(cx, *compile_in_own_runtime(&options, &source, true)).unwrap();
+            let stencil = compile(cx, &options, &source, true);
+            let Code::Module(record) = instantiate(cx, &options, &stencil, true) else {
+                unreachable!()
+            };
+            rooted!(&in(cx) let record = record);
+            qjs::JS_RunGC(rt);
+            qjs::JS_SetMemoryLimit(rt, malloc_size(rt) + extra);
+            let linked = ModuleLink(cx, record.handle());
+            qjs::JS_SetMemoryLimit(rt, usize::MAX);
+            take_exception(cx);
+            assert!(
+                encode(cx, *stencil).unwrap() == control,
+                "+{extra} linked={linked}"
+            );
+        });
+    }
+}
+
+/// A module's collection ends with the module written, whether it is started and ended through
+/// the module record or through its script (`GetModuleScript`), which share the module's
+/// record: an encoding that cannot compile has the bytes of a compilation in a runtime of its
+/// own, and the stencil and a stencil decoded from it instantiate. The module, linked and
+/// evaluated, can be written itself (patch Q89).
+#[test]
+fn module_collections_write_the_module_through_either_handle() {
+    for (start, end) in [
+        ("module", "script"),
+        ("script", "script"),
+        ("script", "module"),
+        ("module", "module"),
+    ] {
+        for finish in [true, false] {
+            with_realm(|cx| {
+                let options =
+                    CompileOptionsWrapper::new(cx, c"https://example.com/m.js".to_owned(), 1);
+                let source = "export const x = 42;";
+                let control = encode(cx, *compile_in_own_runtime(&options, source, true)).unwrap();
+                let stencil = compile(cx, &options, source, true);
+                let code = instantiate(cx, &options, &stencil, true);
+                let Code::Module(record) = code else {
+                    unreachable!()
+                };
+                let script = Code::Script(module_script(cx, record));
+                let handle = |which: &str| if which == "module" { code } else { script };
+                start_collecting(cx, handle(start), &stencil);
+                run(cx, code);
+                let case = format!("{start}-{end} finish={finish}");
+                assert!(writes_whole(cx, code), "{case}");
+                assert_eq!(encode_written(*stencil), Err(TranscodeResult::Failure));
+                if finish {
+                    finish_collecting(cx, handle(end));
+                } else {
+                    abort_collecting(handle(end));
+                }
+                let encoded = encode_written(*stencil).unwrap();
+                assert!(encoded == control, "{case}");
+                instantiate(cx, &options, &stencil, true);
+                let decoded = decode(cx, &options, &encoded).unwrap();
+                instantiate(cx, &options, &decoded, true);
+                assert_eq!(take_exception(cx), None, "{case}");
+            });
+        }
+    }
+}
+
+thread_local! {
+    /// The module stencil that `instantiate_in_hook` instantiates, and the record it gives.
+    static IN_HOOK: Cell<(*mut jsapi::JS::Stencil, *mut JSObject)> =
+        const { Cell::new((ptr::null_mut(), ptr::null_mut())) };
+}
+
+/// A module load hook that instantiates the module stencil of `IN_HOOK` while the referrer runs.
+unsafe extern "C" fn instantiate_in_hook(
+    cx: *mut jsapi::JSContext,
+    _referrer: jsapi::Handle<*mut JSScript>,
+    _request: jsapi::Handle<*mut JSObject>,
+    _host_defined: jsapi::HandleValue,
+    _payload: jsapi::HandleValue,
+    _line: u32,
+    _column: jsapi::ColumnNumberOneOrigin,
+) -> bool {
+    let (stencil, _) = IN_HOOK.get();
+    let record =
+        unsafe { jsapi::InstantiateModuleStencil(cx, ptr::null(), stencil, ptr::null_mut()) };
+    IN_HOOK.set((stencil, record));
+    true
+}
+
+/// A module stencil instantiated while another module evaluates, by the load hook of an
+/// `import()` in it, takes the module compiled for it, which goes back on its realm's list of
+/// modules; linked and evaluated afterwards, it runs.
+#[test]
+fn modules_instantiated_while_another_module_evaluates() {
+    with_realm(|cx| unsafe {
+        let rt = jsapi::JS_GetRuntime(cx.raw_cx());
+        jsapi::SetModuleLoadHook(rt, Some(instantiate_in_hook));
+        let options = CompileOptionsWrapper::new(cx, c"https://example.com/b.js".to_owned(), 1);
+        let inner = compile(cx, &options, "globalThis.b = 2; export {};", true);
+        let outer_options =
+            CompileOptionsWrapper::new(cx, c"https://example.com/a.js".to_owned(), 1);
+        let outer = compile(cx, &outer_options, "import('c'); export {};", true);
+        let reads = |cx: &mut JSContext| {
+            let mut usage = std::mem::zeroed::<qjs::JSMemoryUsage>();
+            qjs::JS_ComputeMemoryUsage(jsapi::JS_GetRuntime(cx.raw_cx()) as _, &mut usage);
+            usage.binary_object_count
+        };
+        IN_HOOK.set((*inner, ptr::null_mut()));
+        let code = instantiate(cx, &outer_options, &outer, true);
+        let before = reads(cx);
+        run(cx, code);
+        let (_, record) = IN_HOOK.get();
+        assert!(!record.is_null());
+        assert_eq!(reads(cx), before);
+        let script = qjs::JSValue::mkptr(
+            qjs::JS_TAG_FUNCTION_BYTECODE,
+            module_script(cx, record) as _,
+        );
+        let realm = qjs::JS_GetScriptRealm(script);
+        let name = qjs::JS_NewAtom(realm, c"https://example.com/b.js".as_ptr());
+        assert_eq!(
+            qjs::JS_FindLoadedModule(realm, name),
+            qjs::JS_GetScriptModule(script)
+        );
+        qjs::JS_FreeAtom(realm, name);
+        run(cx, Code::Module(record));
+        assert_eq!(evaluate(cx, "b").to_int32(), 2);
+    });
 }
 
 /// However often other threads encode a stencil, it waits for the runtime's thread to give its
@@ -1024,7 +1355,9 @@ fn instance_with_private(cx: &mut JSContext, stencil: &Stencil) -> *mut JSScript
     unsafe {
         let rt = jsapi::JS_GetRuntime(cx.raw_cx());
         jsapi::SetScriptPrivateReferenceHooks(rt, Some(add_ref_private), Some(release_private));
-        let script = instantiate(cx, &options, stencil);
+        let Code::Script(script) = instantiate(cx, &options, stencil, false) else {
+            unreachable!()
+        };
         jsapi::SetScriptPrivate(script, &PrivateValue(1 as *const c_void));
         mozjs::quickjs::drain_autorelease_pool();
         script
@@ -1068,9 +1401,12 @@ fn collections_aborted_while_they_start() {
         let stencil = compile(cx, &options, "1;", false);
         instance_with_private(cx, &stencil);
         let other = compile(cx, &options, "2;", false);
-        let script = instantiate(cx, &options, &other);
+        let another = instantiate(cx, &options, &other, false);
+        let Code::Script(script) = another else {
+            unreachable!()
+        };
         ABORTED.set(script);
-        start_collecting(cx, script, &stencil);
+        start_collecting(cx, another, &stencil);
         assert!(ABORTED.get().is_null());
         rooted!(&in(cx) let script = script);
         assert!(!FinishCollectingDelazifications(
@@ -1087,17 +1423,24 @@ fn collections_aborted_while_they_start() {
 /// error it throws and drops while it looks ahead, here at a division after a template.
 #[test]
 fn compilations_with_an_exception_pending_keep_it() {
-    with_realm(|cx| unsafe {
-        let options = CompileOptionsWrapper::new(cx, c"https://example.com/e.js".to_owned(), 1);
-        rooted!(&in(cx) let exception = Int32Value(88));
-        JS_SetPendingException(
-            cx,
-            exception.handle(),
-            jsapi::ExceptionStackBehavior::Capture,
-        );
-        compile(cx, &options, "[(`4` / 2)]", false);
-        assert_eq!(take_exception(cx), Some("88".to_owned()));
-    });
+    for module in [false, true] {
+        with_realm(|cx| unsafe {
+            let options = CompileOptionsWrapper::new(cx, c"https://example.com/e.js".to_owned(), 1);
+            rooted!(&in(cx) let exception = Int32Value(88));
+            JS_SetPendingException(
+                cx,
+                exception.handle(),
+                jsapi::ExceptionStackBehavior::Capture,
+            );
+            let source = if module {
+                "export const x = [(`4` / 2)];"
+            } else {
+                "[(`4` / 2)]"
+            };
+            compile(cx, &options, source, module);
+            assert_eq!(take_exception(cx), Some("88".to_owned()), "module={module}");
+        });
+    }
 }
 
 /// The bytecode a stencil writes from its code when its collection ends has the bytes of a
@@ -1110,10 +1453,10 @@ fn encodings_do_not_depend_on_the_strings_made_before() {
         evaluate(cx, "globalThis[RegExp.escape('\\u2028')] = 17;");
         let source = "globalThis['\\\\u2028']";
         let stencil = compile(cx, &options, source, false);
-        let script = instantiate(cx, &options, &stencil);
-        start_collecting(cx, script, &stencil);
+        let code = instantiate(cx, &options, &stencil, false);
+        start_collecting(cx, code, &stencil);
         assert_eq!(encode_written(*stencil), Err(TranscodeResult::Failure));
-        unsafe { AbortCollectingDelazifications(script) };
+        abort_collecting(code);
         assert_eq!(
             encode_written(*stencil).unwrap(),
             encode(cx, *compile_in_own_runtime(&options, source, false)).unwrap()

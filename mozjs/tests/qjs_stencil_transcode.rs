@@ -7,7 +7,7 @@
 //! checks of the encoded header.
 
 use std::cell::RefCell;
-use std::ffi::c_void;
+use std::ffi::{c_void, CStr};
 use std::os::raw::c_char;
 use std::ptr;
 use std::sync::{Mutex, MutexGuard};
@@ -18,9 +18,9 @@ use mozjs::glue::{
 };
 use mozjs::jsapi::JS::{CollectDelazificationsResult, Stencil, TranscodeResult};
 use mozjs::jsapi::{
-    self, already_AddRefed, AbortCollectingDelazifications, BuildIdCharVector, HandleObject,
-    IsStencilCacheable, JSContext as RawJSContext, PromiseRejectionHandlingState,
-    SetProcessBuildIdOp,
+    self, already_AddRefed, AbortCollectingDelazifications, AbortCollectingDelazifications1,
+    BuildIdCharVector, HandleObject, IsStencilCacheable, JSContext as RawJSContext,
+    PromiseRejectionHandlingState, SetProcessBuildIdOp,
 };
 use mozjs::jsval::{JSVal, UndefinedValue};
 use mozjs::realm::AutoRealm;
@@ -28,7 +28,7 @@ use mozjs::rooted;
 use mozjs::rust::wrappers2::{
     CurrentGlobalOrNull, InstantiateGlobalStencil, InstantiateModuleStencil,
     JS_ClearPendingException, JS_ExecuteScript, JS_IsExceptionPending, ModuleEvaluate, ModuleLink,
-    StartCollectingDelazifications,
+    StartCollectingDelazifications, StartCollectingDelazifications1,
 };
 use mozjs::rust::{evaluate_script, CompileOptionsWrapper, Runtime, Stencil as OwnedStencil};
 
@@ -245,6 +245,34 @@ fn muted_errors_survive() {
             MUTED.with(|m| m.borrow_mut().clear());
             run(cx, decoded_with, &decoded);
             assert_eq!(MUTED.with(|m| m.borrow().clone()), [expected]);
+        }
+    });
+}
+
+/// A module stencil compiled with muted errors runs muted, whether it was compiled in the realm
+/// that instantiates it or in a runtime of its own.
+#[test]
+fn module_stencils_keep_muted_errors() {
+    with_global(|cx| unsafe {
+        jsapi::SetPromiseRejectionTrackerCallback(
+            cx.raw_cx(),
+            Some(track_rejection),
+            ptr::null_mut(),
+        );
+        let mut muted = CompileOptionsWrapper::new(cx, c"https://other.example/m.js".to_owned(), 1);
+        muted.set_muted_errors(true);
+        let open = CompileOptionsWrapper::new(cx, c"https://example.com/m.js".to_owned(), 1);
+        let source = "Promise.reject(1); export const done = true;";
+        for (options, expected) in [(&muted, true), (&open, false)] {
+            for stencil in [
+                compile(cx, options, source, true),
+                compile_in_own_runtime(options, source, true),
+            ] {
+                MUTED.with(|m| m.borrow_mut().clear());
+                let module = instantiate_module(cx, options, &stencil);
+                assert!(evaluate_module(cx, module, c"done").to_boolean());
+                assert_eq!(MUTED.with(|m| m.borrow().clone()), [expected]);
+            }
         }
     });
 }
@@ -480,6 +508,70 @@ const LIVE: &str = "var total = 0;\n\
                     for (let i = 0; i < 300; i++) total += o.a + o.b.length + (i >>> 1);\n\
                     total;\n";
 const LIVE_TOTAL: i32 = 113_550;
+const LIVE_MODULE: &str = "class Point { constructor(x) { this.x = x; } get double() { return this.x * 2; } }\n\
+                           function sum(list) { let s = 0; for (const p of list) s += p.double; return s; }\n\
+                           let total = 0;\n\
+                           for (let i = 0; i < 300; i++) total += sum([new Point(i), new Point(1)]);\n\
+                           const o = { a: 1, b: 'xy' };\n\
+                           for (let i = 0; i < 300; i++) total += o.a + o.b.length + (i >>> 1);\n\
+                           export { total };\n";
+
+/// Instantiates a module stencil in the current realm: the module record.
+fn instantiate_module(
+    cx: &mut JSContext,
+    options: &CompileOptionsWrapper,
+    stencil: &OwnedStencil,
+) -> *mut jsapi::JSObject {
+    let module = unsafe {
+        InstantiateModuleStencil(
+            cx,
+            &instantiate_options(options),
+            **stencil,
+            ptr::null_mut(),
+        )
+    };
+    assert!(!module.is_null());
+    module
+}
+
+/// Links and evaluates a module record that imports nothing: the value of its export `name`.
+fn evaluate_module(cx: &mut JSContext, module: *mut jsapi::JSObject, name: &CStr) -> JSVal {
+    rooted!(&in(cx) let module = module);
+    unsafe {
+        assert!(ModuleLink(cx, module.handle()));
+        rooted!(&in(cx) let mut promise = UndefinedValue());
+        assert!(ModuleEvaluate(cx, module.handle(), promise.handle_mut()));
+        rooted!(&in(cx) let namespace = mozjs::rust::wrappers2::GetModuleNamespace(cx, module.handle()));
+        assert!(!namespace.is_null());
+        rooted!(&in(cx) let mut value = UndefinedValue());
+        assert!(mozjs::rust::wrappers2::JS_GetProperty(
+            cx,
+            namespace.handle(),
+            name.as_ptr(),
+            value.handle_mut()
+        ));
+        value.get()
+    }
+}
+
+/// Starts a collection of delazifications into `stencil` for a module record.
+fn start_collecting_module(
+    cx: &mut JSContext,
+    module: *mut jsapi::JSObject,
+    stencil: &OwnedStencil,
+) {
+    rooted!(&in(cx) let module = module);
+    let mut collecting = CollectDelazificationsResult::NotSupported;
+    unsafe {
+        assert!(StartCollectingDelazifications1(
+            cx,
+            module.handle(),
+            **stencil,
+            &mut collecting,
+        ));
+    }
+    assert_eq!(collecting, CollectDelazificationsResult::NewlyStarted);
+}
 
 /// How many times QuickJS read bytecode in the runtime, and the bytes it allocated.
 fn runtime_usage(cx: &mut JSContext) -> (i64, i64) {
@@ -559,12 +651,55 @@ fn live_stencils() {
     });
 }
 
+/// A module compiled with a context is compiled in its realm, and the first instantiation there
+/// gets that module. Its encoding, written when asked for after the module was linked and
+/// evaluated, has the bytes of one compiled in a runtime of its own, and the stencil instantiates
+/// again as a module of its own, read from that bytecode.
+#[test]
+fn live_module_stencils() {
+    with_global(|cx| {
+        let options = CompileOptionsWrapper::new(cx, c"https://example.com/live.js".to_owned(), 1);
+        let own = compile_in_own_runtime(&options, LIVE_MODULE, true);
+        let live = compile(cx, &options, LIVE_MODULE, true);
+        let (reads, _) = runtime_usage(cx);
+        rooted!(&in(cx) let first = instantiate_module(cx, &options, &live));
+        assert_eq!(runtime_usage(cx).0, reads);
+        assert_eq!(
+            evaluate_module(cx, first.get(), c"total").to_int32(),
+            LIVE_TOTAL
+        );
+        assert_eq!(encode(cx, *live).unwrap(), encode(cx, *own).unwrap());
+        rooted!(&in(cx) let second = instantiate_module(cx, &options, &live));
+        assert_eq!(runtime_usage(cx).0, reads + 1);
+        assert_ne!(second.get(), first.get());
+        assert_eq!(
+            evaluate_module(cx, second.get(), c"total").to_int32(),
+            LIVE_TOTAL
+        );
+    });
+}
+
 /// A stencil compiled with a context goes away while its script collects into it, on another
 /// thread than its runtime's, and after its runtime, whose code it then no longer has: its encoding
 /// is compiled again from its source.
 #[test]
 fn live_stencils_go_away() {
+    stencils_go_away(false);
+}
+
+/// As `live_stencils_go_away`, for modules.
+#[test]
+fn live_module_stencils_go_away() {
+    stencils_go_away(true);
+}
+
+fn stencils_go_away(module: bool) {
     let _lock = build_id_lock();
+    let (live, small) = if module {
+        (LIVE_MODULE, "export default 6 * 7;")
+    } else {
+        (LIVE, "6 * 7")
+    };
     let own_bytes;
     let kept;
     {
@@ -576,9 +711,15 @@ fn live_stencils_go_away() {
             let cx = &mut *realm;
             let options =
                 CompileOptionsWrapper::new(cx, c"https://example.com/live.js".to_owned(), 1);
-            own_bytes = encode(cx, *compile_in_own_runtime(&options, LIVE, false)).unwrap();
+            own_bytes = encode(cx, *compile_in_own_runtime(&options, live, module)).unwrap();
 
-            let collect = |cx: &mut JSContext, stencil: &OwnedStencil| {
+            // The script or module record, collecting into the stencil.
+            let collect = |cx: &mut JSContext, stencil: &OwnedStencil| -> *mut c_void {
+                if module {
+                    let record = instantiate_module(cx, &options, stencil);
+                    start_collecting_module(cx, record, stencil);
+                    return record as *mut c_void;
+                }
                 let script = instantiate(cx, &options, stencil);
                 rooted!(&in(cx) let script = script);
                 let mut collecting = CollectDelazificationsResult::NotSupported;
@@ -589,31 +730,39 @@ fn live_stencils_go_away() {
                     &mut collecting,
                 ));
                 assert_eq!(collecting, CollectDelazificationsResult::NewlyStarted);
-                script.get()
+                script.get() as *mut c_void
             };
 
             // Released while its script collects into it: the collection keeps it, and frees it
             // when it ends, which gives it the code back.
-            let here = compile(cx, &options, LIVE, false);
-            rooted!(&in(cx) let script = collect(cx, &here));
+            let here = compile(cx, &options, live, module);
+            let code = collect(cx, &here);
             drop(here);
-            rooted!(&in(cx) let mut rval = UndefinedValue());
-            assert!(JS_ExecuteScript(cx, script.handle(), rval.handle_mut()));
-            assert_eq!(rval.get().to_int32(), LIVE_TOTAL);
-            AbortCollectingDelazifications(script.get());
+            if module {
+                rooted!(&in(cx) let record = code as *mut jsapi::JSObject);
+                let total = evaluate_module(cx, record.get(), c"total");
+                assert_eq!(total.to_int32(), LIVE_TOTAL);
+                AbortCollectingDelazifications1(record.get());
+            } else {
+                rooted!(&in(cx) let script = code as *mut jsapi::JSScript);
+                rooted!(&in(cx) let mut rval = UndefinedValue());
+                assert!(JS_ExecuteScript(cx, script.handle(), rval.handle_mut()));
+                assert_eq!(rval.get().to_int32(), LIVE_TOTAL);
+                AbortCollectingDelazifications(script.get());
+            }
 
             // Released with its code on another thread, which leaves the code to the runtime's
             // thread: freed when it next compiles to a stencil with a context, or when it is
             // destroyed.
-            let orphaned = compile(cx, &options, "6 * 7", false);
+            let orphaned = compile(cx, &options, small, module);
             std::thread::spawn(move || drop(orphaned)).join().unwrap();
 
             // Kept past the runtime, with its code and while its script collects into it.
             kept = [
-                compile(cx, &options, LIVE, false),
-                compile(cx, &options, LIVE, false),
+                compile(cx, &options, live, module),
+                compile(cx, &options, live, module),
             ];
-            rooted!(&in(cx) let _script = collect(cx, &kept[1]));
+            let _code = collect(cx, &kept[1]);
         }
     }
     let fc = mozjs::offthread::FrontendContext::new();
@@ -659,11 +808,76 @@ fn first_instantiation_in_another_realm() {
     });
 }
 
-const KEEPER: &str = "var keep = function keep() { return globalThis; }; keep;";
+/// A module compiled in one realm and first instantiated in another is read there from the
+/// bytecode of the module compiled in the first, and runs with the other realm's intrinsics; with
+/// its bytecode, the stencil gave the compiled module up, so the first realm's instantiation reads
+/// the bytecode too.
+#[test]
+fn module_first_instantiated_in_another_realm() {
+    with_global(|cx| {
+        let options = CompileOptionsWrapper::new(cx, c"https://example.com/r.js".to_owned(), 1);
+        let source = "export const ok = Object.getPrototypeOf([]) === Array.prototype && \
+                      Object.getPrototypeOf(function () {}) === Function.prototype;";
+        let stencil = compile(cx, &options, source, true);
+        rooted!(&in(cx) let other = new_global(cx));
+        {
+            let mut realm = AutoRealm::new_from_handle(cx, other.handle());
+            let cx = &mut *realm;
+            let (reads, _) = runtime_usage(cx);
+            let module = instantiate_module(cx, &options, &stencil);
+            assert_eq!(runtime_usage(cx).0, reads + 1);
+            assert!(evaluate_module(cx, module, c"ok").to_boolean());
+        }
+        let (reads, _) = runtime_usage(cx);
+        let module = instantiate_module(cx, &options, &stencil);
+        assert_eq!(runtime_usage(cx).0, reads + 1);
+        assert!(evaluate_module(cx, module, c"ok").to_boolean());
+        let bytes = encode(cx, *stencil).unwrap();
+        let own = compile_in_own_runtime(&options, source, true);
+        assert_eq!(bytes, encode(cx, *own).unwrap());
+    });
+}
 
-/// Starts a collection of delazifications for a script of `stencil` instantiated in the current
-/// realm, runs it, and leaves the collection open.
-fn run_collecting(cx: &mut JSContext, options: &CompileOptionsWrapper, stencil: &OwnedStencil) {
+/// A module stencil compiled in a realm that no instantiation takes frees the module with its
+/// last reference, while the realm lives: until an instantiation takes it, the module is not on
+/// the realm's list of modules, which would keep it until the realm dies.
+#[test]
+fn unused_module_stencils_free_their_module() {
+    with_global(|cx| {
+        let options = CompileOptionsWrapper::new(cx, c"https://example.com/u.js".to_owned(), 1);
+        let source = format!(
+            "export function big() {{ /*{}*/ return 1; }}",
+            "x".repeat(1 << 20)
+        );
+        gc(cx);
+        let (_, before) = runtime_usage(cx);
+        let stencil = compile(cx, &options, &source, true);
+        // The module, which keeps the text of its function, is in the runtime.
+        assert!(runtime_usage(cx).1 - before > 1 << 20);
+        drop(stencil);
+        gc(cx);
+        let left = runtime_usage(cx).1 - before;
+        assert!(left < 64 * 1024, "{left} bytes left");
+    });
+}
+
+const KEEPER: &str = "var keep = function keep() { return globalThis; }; keep;";
+const KEEPER_MODULE: &str = "export function keep() { return globalThis; }";
+
+/// Starts a collection of delazifications for a script or module of `stencil` instantiated in the
+/// current realm, runs it, and leaves the collection open.
+fn run_collecting(
+    cx: &mut JSContext,
+    options: &CompileOptionsWrapper,
+    stencil: &OwnedStencil,
+    module: bool,
+) {
+    if module {
+        rooted!(&in(cx) let record = instantiate_module(cx, options, stencil));
+        start_collecting_module(cx, record.get(), stencil);
+        assert!(evaluate_module(cx, record.get(), c"keep").is_object());
+        return;
+    }
     rooted!(&in(cx) let script = instantiate(cx, options, stencil));
     let mut collecting = CollectDelazificationsResult::NotSupported;
     unsafe {
@@ -684,17 +898,28 @@ fn run_collecting(cx: &mut JSContext, options: &CompileOptionsWrapper, stencil: 
 /// keeps the stencil. The collection is never ended.
 #[test]
 fn collecting_script_does_not_keep_its_realm() {
+    collecting_code_does_not_keep_its_realm(false);
+}
+
+/// As `collecting_script_does_not_keep_its_realm`, for a module.
+#[test]
+fn collecting_module_does_not_keep_its_realm() {
+    collecting_code_does_not_keep_its_realm(true);
+}
+
+fn collecting_code_does_not_keep_its_realm(module: bool) {
     let _lock = build_id_lock();
     let mut runtime = Runtime::new(engine());
     let cx = runtime.cx();
     let options = CompileOptionsWrapper::new(cx, c"https://example.com/k.js".to_owned(), 1);
+    let keeper = if module { KEEPER_MODULE } else { KEEPER };
     gc(cx);
     let start = mozjs::quickjs::realm_count();
     {
         rooted!(&in(cx) let global = new_global(cx));
         let mut realm = AutoRealm::new_from_handle(cx, global.handle());
-        let stencil = compile(&mut realm, &options, KEEPER, false);
-        run_collecting(&mut realm, &options, &stencil);
+        let stencil = compile(&mut realm, &options, keeper, module);
+        run_collecting(&mut realm, &options, &stencil, module);
     }
     gc(cx);
     assert_eq!(mozjs::quickjs::realm_count(), start);
@@ -707,7 +932,20 @@ fn collecting_script_does_not_keep_its_realm() {
 #[cfg(feature = "debugger")]
 #[test]
 fn debugger_between_compile_and_instantiate() {
+    debugger_between_compile_and_instantiate_of(false);
+}
+
+/// As `debugger_between_compile_and_instantiate`, for a module.
+#[cfg(feature = "debugger")]
+#[test]
+fn debugger_between_module_compile_and_instantiate() {
+    debugger_between_compile_and_instantiate_of(true);
+}
+
+#[cfg(feature = "debugger")]
+fn debugger_between_compile_and_instantiate_of(module: bool) {
     let _lock = build_id_lock();
+    let keeper = if module { KEEPER_MODULE } else { KEEPER };
     let mut runtime = Runtime::new(engine());
     let cx = runtime.cx();
     let options = CompileOptionsWrapper::new(cx, c"https://example.com/d.js".to_owned(), 1);
@@ -718,13 +956,13 @@ fn debugger_between_compile_and_instantiate() {
         rooted!(&in(cx) let debuggee = new_global(cx));
         let stencil = {
             let mut realm = AutoRealm::new_from_handle(cx, debuggee.handle());
-            compile(&mut realm, &options, KEEPER, false)
+            compile(&mut realm, &options, keeper, module)
         };
         assert_eq!(encode_written(*stencil), Err(TranscodeResult::Failure));
         debug(cx, debugger, debuggee.get());
         {
             let mut realm = AutoRealm::new_from_handle(cx, debuggee.handle());
-            run_collecting(&mut realm, &options, &stencil);
+            run_collecting(&mut realm, &options, &stencil, module);
         }
         evaluate_in(cx, debugger, UNDEBUG);
         stencil
@@ -734,31 +972,35 @@ fn debugger_between_compile_and_instantiate() {
     // The bytecode was written from the code the stencil gave up.
     assert_eq!(
         encode_written(*stencil).unwrap(),
-        encode(cx, *compile_in_own_runtime(&options, KEEPER, false)).unwrap()
+        encode(cx, *compile_in_own_runtime(&options, keeper, module)).unwrap()
     );
 }
 
-/// A script compiled with a context while a debugger is active is compiled as a frontend context
-/// compiles it, without the statement positions that the parser records for debuggers: its
-/// encoding has the same bytes.
+/// A script or module compiled with a context while a debugger is active is compiled as a frontend
+/// context compiles it, without the statement positions that the parser records for debuggers:
+/// its encoding has the same bytes.
 #[cfg(feature = "debugger")]
 #[test]
 fn compiled_while_a_debugger_is_active() {
     let _lock = build_id_lock();
-    let mut runtime = Runtime::new(engine());
-    let cx = runtime.cx();
-    let options = CompileOptionsWrapper::new(cx, c"https://example.com/a.js".to_owned(), 1);
-    let debugger = new_debugger_global(cx);
-    rooted!(&in(cx) let debuggee = new_global(cx));
-    debug(cx, debugger, debuggee.get());
-    let stencil = {
-        let mut realm = AutoRealm::new_from_handle(cx, debuggee.handle());
-        compile(&mut realm, &options, KEEPER, false)
-    };
-    assert_eq!(
-        encode(cx, *stencil).unwrap(),
-        encode(cx, *compile_in_own_runtime(&options, KEEPER, false)).unwrap()
-    );
+    for module in [false, true] {
+        let keeper = if module { KEEPER_MODULE } else { KEEPER };
+        let mut runtime = Runtime::new(engine());
+        let cx = runtime.cx();
+        let options = CompileOptionsWrapper::new(cx, c"https://example.com/a.js".to_owned(), 1);
+        let debugger = new_debugger_global(cx);
+        rooted!(&in(cx) let debuggee = new_global(cx));
+        debug(cx, debugger, debuggee.get());
+        let stencil = {
+            let mut realm = AutoRealm::new_from_handle(cx, debuggee.handle());
+            compile(&mut realm, &options, keeper, module)
+        };
+        assert_eq!(
+            encode(cx, *stencil).unwrap(),
+            encode(cx, *compile_in_own_runtime(&options, keeper, module)).unwrap(),
+            "module={module}"
+        );
+    }
 }
 
 /// A collection started on a stencil decoded without copying copies the bytecode: the reference

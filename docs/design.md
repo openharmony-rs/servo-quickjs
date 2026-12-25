@@ -147,7 +147,7 @@ The cost is memory: values stay alive until the end of the task. A build with `Q
 
 ## Modules
 
-- **Module records** are objects of a shim `ModuleObject` class holding one count of their QuickJS `JSModuleDef`. QuickJS's context also keeps every module until the realm dies (QuickJS's own resolution, which the shim does not use, drops those it could not resolve), except modules dropped before they are linked (patch Q92): one whose read failed or that `JS_ReadScript` rejects, and those the shim takes off the list with `JS_DetachModule`: when it cannot make their module record, give a synthetic module its export or give a module it read without its text that text, or compiled them only to throw a frontend context's error (`ConvertFrontendErrorsToRuntimeErrors`). A module record that goes later does not take its module off the list. JSON modules are C modules with a `default` export.
+- **Module records** are objects of a shim `ModuleObject` class holding one count of their QuickJS `JSModuleDef`. QuickJS's context also keeps every module until the realm dies (QuickJS's own resolution, which the shim does not use, drops those it could not resolve), except the module of a stencil that no instantiation took yet (see "Off-thread compilation"), and modules dropped before they are linked (patch Q92): one whose read failed or that `JS_ReadScript` rejects, and those the shim takes off the list with `JS_DetachModule`: when it cannot make their module record, give a synthetic module its export or give a module it read without its text that text, or compiled them only to throw a frontend context's error (`ConvertFrontendErrorsToRuntimeErrors`). A module record that goes later does not take its module off the list. JSON modules are C modules with a `default` export.
 - **Loading** follows SpiderMonkey 153 (ECMA-262 LoadRequestedModules). `CompileModule1` compiles with `JS_EVAL_FLAG_NO_RESOLVE` (patch Q7), so the requests are not loaded. `LoadRequestedModules` walks the graph with a GraphLoadingState object (the payload) and calls Servo's load hook for each request not in the requesting module's [[LoadedModules]]; Servo answers, now or after a fetch, with `FinishLoadingImportedModule` or one of the `…Failed` variants. Each module record keeps its [[LoadedModules]] (counted, marked) and its request objects (made once per request, so the hook sees the same object each time; each knows its module and index). `ModuleLink` calls `JS_LinkModule`, which resolves each request from [[LoadedModules]].
 - **Referrers** are `JSScript`s: a module's is its code (patch Q31), and `JS_GetScriptPrivate` of a module's code returns the module's private, as in SpiderMonkey. `JS_GetGlobalFromScript` returns the global of the realm the code was compiled in (Q35).
 - **Privates:** a JavaScript module's private lives in its `JSModuleDef`, a classic script's in QuickJS's record of the script (patch Q16), which every function of the script shares. Eval and `Function` code share the record of the code that created them, as SpiderMonkey copies the introducer's private. import.meta, import() and `JS_GetScriptedCallerPrivate` read the running function's record, never the file name: inline scripts and modules of one document share the document URL. `SetScriptPrivate` and `SetModulePrivate` take a reference through Servo's add-ref hook and release the value they replace, as SpiderMonkey's `ScriptSourceObject::setPrivate` does. The reference is released when the script's last function is freed, or with the module (Q34), which lives as long as its realm. `ClearModulePrivate` releases it early.
@@ -171,13 +171,23 @@ The cost is memory: values stay alive until the end of the task. A build with `Q
   `import.meta` and module privates survive the round trip; instantiating a stencil with the entry
   point of the other kind throws a TypeError. A compilation with a `JSContext` that fails throws
   in it at once the error that `ConvertFrontendErrorsToRuntimeErrors` would.
-- A classic script compiled with a `JSContext` in a realm while no debugger is active and no
-  exception is pending, as Servo's bytecode cache compiles, is compiled in that realm (live code):
-  the stencil keeps the code, which the first instantiation in that realm takes as it is while the
-  stencil still has it, with no bytecode written or read. The bytecode is written from the code,
-  after it ran or not, if the stencil has none and still has the code, when it is encoded or
-  instantiated again with a context of the code's runtime, and in the cases below, and has the
-  bytes a frontend context's compilation gives.
+- A classic script or module compiled with a `JSContext` in a realm while no debugger is active and
+  no exception is pending, as Servo's bytecode cache compiles, is compiled in that realm (live
+  code): the stencil keeps the code, which the first instantiation in that realm takes as it is
+  while the stencil still has it, with no bytecode written or read. The bytecode is written from
+  the code, after it ran or not, if the stencil has none and still has the code, when it is
+  encoded or instantiated again with a context of the code's runtime, and in the cases below, and
+  has the bytes a frontend context's compilation gives. For a module that
+  was linked, QuickJS writes the code of the module's function, which linking made a closure of it
+  (patch Q89); nothing that linking or evaluation changes is in the
+  bytecode. Until an instantiation takes it, the module is off its realm's list of modules (Q92),
+  so that a module no instantiation takes goes with the stencil, as a script's code does; the
+  instantiation puts it back (Q89), as linking needs every module of the graph to live as long as
+  the realm. `JS_ComputeMemoryUsage` adds a module's structure and tables to `memory_used_size`
+  and `memory_used_count` through those lists, so these leave a module stencil's module out until
+  an instantiation takes it; its functions, atoms and text are counted as other ones, and the
+  allocator's total, `malloc_size`, from which Servo's memory reports take the heap's size,
+  includes all of it.
   Unlike SpiderMonkey's, such a stencil is not independent of its realm: while it keeps the code,
   it keeps the realm alive, also when only other realms instantiate it, and what the code keeps,
   such as a tagged template's strings array, which a `WeakRef` can see. It keeps the code only
@@ -196,38 +206,39 @@ The cost is memory: values stay alive until the end of the task. A build with `Q
   then only copies it; code
   of the runtime that no instantiation took, as when a debugger became active after the
   compilation, it writes the bytecode from first. What is written is the code the script's
-  [[ScriptOrModule]] record was made for, its top-level code (patch Q93), whatever shares the
-  record and starts or ends the collection: the script, a function of it, or eval or `Function`
-  code it made (as the referrer of an `import()` in them is); if that code is gone, nothing is
-  written, and the next encoding compiles the source again. Until the collection of its own script
-  ends, the stencil has no code, and bytecode only if it had it when the collection started or an
-  encoding or another instantiation in that time compiled the source again, which leaves the end of
-  the collection nothing to write; an encoding with a frontend context or a null context that finds
-  no bytecode compiles the source again also on the runtime's own thread, where it does not write
-  from the code. These writes,
-  which encodings, instantiations and collections make on the embedder's behalf, run no script,
-  leave a pending exception as they found it, and give whole bytecode or none (patch Q90): while an
-  exception is pending, or when the write fails, as near the stack's limit or the runtime's memory
-  limit, the bytecode is compiled again from the source when it is needed, within the stack limit of
-  the call that needs it, and the failed write's error is dropped unread. A second instantiation, or
-  one in another realm, under a memory limit can so succeed where it failed before: that compilation
-  runs in a runtime of its own, which the limit does not cover, and the stencil frees its code
-  before the read. Destroying the runtime frees the code of the stencils that still have it. A
-  stencil released on another thread leaves the code to the runtime's thread, and so does one that
-  gets its bytecode there, or whose code an instantiation for a debugger or a collection in another
-  runtime meets (with one reference to the stencil at most), for which that thread, at its next tidy
-  point, first writes the bytecode from the code if the stencil has none and the write works: two
-  runtimes that collect into each other's stencils would otherwise keep each other's realms. The
-  thread frees the code when it next drains its whole autorelease pool (Servo does after each task;
-  the drain takes what freeing the code releases), makes any full collection through the JSAPI
-  (`JS_GC`, `NonIncrementalGC`, `StartIncrementalGC`, the low-memory state) or calls `JS_MaybeGC`,
-  or compiles to a stencil with a context (its tidy points), or when it is destroyed, which frees
-  the code without writing the bytecode, so that an encoding of a stencil without bytecode then
-  compiles the source again;
-  QuickJS's own collections, which allocations start, do not, as code must not be freed inside an
-  allocation. A stencil that needs its bytecode and has neither it nor, on its runtime's thread, its
-  code compiles its source again in a runtime of its own, within the native stack limit of the
-  thread it is on, given to that runtime as an address (patch Q94): for an instantiation in another
+  [[ScriptOrModule]] record was made for, its top-level code or module (patch Q93), whatever
+  shares the record and starts or ends the collection: the script, a function of it, eval or
+  `Function` code it made (as the referrer of an `import()` in them is), or a module's record or
+  script (`GetModuleScript`); if that code is gone, nothing is written, and the next encoding
+  compiles the source again. Until the collection of its own script ends, the stencil has no code,
+  and bytecode only if it had it when the collection started or an encoding or another
+  instantiation in that time compiled the source again, which leaves the end of the collection
+  nothing to write; an encoding with a frontend context or a null context that finds no bytecode
+  compiles the source again also on the runtime's own thread, where it does not write from the
+  code. These writes, which encodings,
+  instantiations and collections make on the embedder's behalf, run no script, leave a pending
+  exception as they found it, and give whole bytecode or none (patch Q90): while an exception is
+  pending, or when the write fails, as near the stack's limit or the runtime's memory limit, the
+  bytecode is compiled again from the source when it is needed, within the stack limit of the call
+  that needs it, and the failed write's error is dropped unread. A second instantiation, or one in
+  another realm, under a memory limit can so succeed where it failed before: that compilation runs
+  in a runtime of its own, which the limit does not cover, and the stencil frees its code before the
+  read. Destroying the runtime frees the code of the stencils that still have it. A stencil released
+  on another thread leaves the code to the runtime's thread, and so does one that gets its bytecode
+  there, or whose code an instantiation for a debugger or a collection in another runtime meets
+  (with one reference to the stencil at most), for which that thread, at its next tidy point, first
+  writes the bytecode from the code if the stencil has none and the write works: two runtimes that
+  collect into each other's stencils would otherwise keep each other's realms. The thread frees the
+  code when it next drains its whole autorelease pool (Servo does after each task; the drain takes
+  what freeing the code releases), makes any full collection through the JSAPI (`JS_GC`,
+  `NonIncrementalGC`, `StartIncrementalGC`, the low-memory state) or calls `JS_MaybeGC`, or compiles
+  to a stencil with a context (its tidy points), or when it is destroyed, which frees the code
+  without writing the bytecode, so that an encoding of a stencil without bytecode then compiles the
+  source again; QuickJS's own
+  collections, which allocations start, do not, as code must not be freed inside an allocation. A
+  stencil that needs its bytecode and has neither it nor, on its runtime's thread, its code
+  compiles its source again in a runtime of its own, within the native stack limit of the thread
+  it is on, given to that runtime as an address (patch Q94): for an instantiation in another
   runtime or an encoding with a context, the calling runtime's limit, which its quota sets
   (`JS_SetNativeStackQuota`), but no more than nine tenths of the thread's stack where the shim
   knows the stack, also when that quota reaches further, which the runtime's direct compilations
@@ -239,19 +250,19 @@ The cost is memory: values stay alive until the end of the task. A build with `Q
   context used on a thread with less stack than that needs a quota, and an encoding with a null
   context needs that much stack left. Where they read or copied bytecode the stencil had before,
   these can now fail with a "stack overflow" error, an encoding with `Failure`, on a thread whose
-  stack is too small for the nesting, instead of overrunning it. The first
-  instantiation in the realm takes the code without reading it, so it needs less stack than a read:
-  nesting that a later instantiation, which reads, rejects with a "stack overflow" InternalError
-  instantiates the first time. Code compiled with a context has the caller's native stack limit, as
-  with `Compile1`, where a runtime of its own had QuickJS's default limit: nesting that used to
-  compile to a stencil can be a "stack overflow" SyntaxError now, as it is for a direct compilation.
-  Its compilation also counts against the memory limit of the caller's runtime, as a direct
-  compilation does, where a runtime of its own had none and only the read counted: a script that
-  compiled to a stencil before can be out of memory now. Modules, and scripts compiled outside a
-  realm, while a debugger is active or while an exception is pending, which QuickJS's parser can
-  replace with an error it throws while it looks ahead, are compiled in a runtime of their own, as
-  with a frontend context without a quota: within QuickJS's default limit and that bound, not within
-  the caller's quota.
+  stack is too small for the nesting, instead of overrunning it.
+  The first instantiation in the realm takes the code without reading it, so it needs less stack
+  than a read: nesting that a later instantiation, which reads, rejects with a "stack overflow"
+  InternalError instantiates the first time. Code compiled with a context has the caller's native
+  stack limit, as with `Compile1` or `CompileModule1`, where a runtime of its own had QuickJS's
+  default limit: nesting that used to compile to a stencil can be a "stack overflow" SyntaxError
+  now, as it is for a direct compilation. Its compilation also counts against the memory limit of
+  the caller's runtime, as a direct compilation does, where a runtime of its own had none and only
+  the read counted: a script that compiled to a stencil before can be out of memory now. Scripts
+  and modules compiled outside a realm, while a debugger is active or while an exception is
+  pending, which QuickJS's parser can replace with an error it throws while it looks ahead, are
+  compiled in a runtime of their own, as with a frontend context without a quota: within QuickJS's
+  default limit and that bound, not within the caller's quota.
 - servo-ohos's mozjs glue for bytecode caches (`EncodeStencil_C`, `DecodeStencil_C`, their
   frontend context forms and `FreeTranscodeBuffer`) and the JSAPI `DecodeStencil` and
   `DecodeStencil1` use one format (`engine/stencil.rs`): a header with the kind, muted errors and
@@ -418,6 +429,7 @@ As SpiderMonkey does for web compatibility, formatted dates and times have U+002
 | Q83 | Looking for a lexical declaration of a name, as every `let`, `const`, `class` and function declaration and every `var` does, the parser walks the scope chain only down to the first variable of the function with that name (Q62's index of variable names), and not at all when there is none: while parsing, a chain only links to older variables. A bundle whose wrapper function declares thousands of bindings walked them all for each new one. The bytecode is unchanged | small |
 | Q87 | ASan builds with clang allocate every block with the host's `malloc()`, as GCC's do: QuickJS turns its arena allocator off when `__SANITIZE_ADDRESS__` is defined, which clang does not define, so ASan saw none of the blocks of 512 bytes or less (objects, short strings, most shapes) that it carves out of 4 KiB arenas. `__has_feature(address_sanitizer)` turns it off too, and an ASan build with the arena allocator on does not compile | small |
 | Q88 | The bytecode of a module keeps the local name of its local exports, as it did for indirect ones. Resolving a name that two star exports reach, `js_resolve_export1()` compares the local names of the bindings they resolve to: read from bytecode, a module's local exports all had none, so two different bindings of one module were the same one, and a name that is ambiguous when compiled (not in the namespace, a SyntaxError when imported) was exported by a module stencil (upstream QuickJS writes the same bytecode). The rest of a module record that linking and evaluation read was already written. `BC_VERSION` 17, 18 with the debugger (13 to 16 were taken by builds of unlanded patches) | small |
+| Q89 | Module stencils compiled in the realm that instantiates them. Once a module is linked, its function is a closure of its code, which `JS_WriteObject` could not write ("unsupported object class"): the writer now writes the closure's code, which linking and evaluation do not change, so a module written after it ran has the bytes of the module as compiled; a JavaScript module without code (its closure could not be made) throws instead of being written without it. `JS_AttachModule` puts a module that `JS_DetachModule` (Q92) took off its context's list of modules back on the list of the context it was compiled in, before it is linked, so that a module stencil's module lives only as long as the stencil until an instantiation takes it. The bytecode format is unchanged | small |
 | Q90 | A write of bytecode or of an object (`JS_WriteObject`) whose buffer, table of atoms or atom index cannot grow writes nothing and throws "out of memory" (other failures of a write are as before): its buffer, which grows with the runtime's allocator and only records a failure to grow, skipped what did not fit and went on, and most callers of `bc_put_atom()` ignored a failure to grow the atom index, which throws, so under a memory limit a write returned a buffer with holes as a whole one, sometimes with an "out of memory" exception pending. A failure to reserve the room for the table of atoms, which already gave NULL, now throws too. Upstream QuickJS writes the same way | small |
 | Q91 | The import attributes of a module read from bytecode are an object without a prototype, as the parser makes them: the reader made an ordinary object, so a lookup of `type` in attributes without an own `type` ran a getter for it on `Object.prototype`, which could give the import a type it does not have when compiled. In the shim only `GetRequestedModuleType` looks the type up so: its module loader, which Servo's loads go through, rejects every key other than `type` first. Upstream QuickJS has the same defect. The bytecode format is unchanged | small |
 | Q92 | Modules dropped before they are linked are freed. A read of a module (`JS_ReadObject`, `JS_ReadModule`) that failed after making the module left it on its context's list of modules, with what was read of it, until the context was freed; it is now taken off the list and freed, as is a module that `JS_ReadScript` (Q50) reads and rejects. The read set each number of entries (requests, exports, star exports, imports) before it made their array, so a collection run by the error of a failed allocation walked a null array; each number is now set once its array exists. `JS_DetachModule` takes a module that is not linked off its context's list, for a host that drops it; its contract is in `quickjs.h`. Upstream QuickJS has the same defects | small |

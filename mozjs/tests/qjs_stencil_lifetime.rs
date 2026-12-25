@@ -10,10 +10,15 @@ use std::ptr;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
+use mozjs::jsapi::AbortCollectingDelazifications1;
 use mozjs::jsapi::JS::CollectDelazificationsResult;
+use mozjs::jsval::UndefinedValue;
 use mozjs::realm::AutoRealm;
 use mozjs::rooted;
-use mozjs::rust::wrappers2::{InstantiateGlobalStencil, StartCollectingDelazifications};
+use mozjs::rust::wrappers2::{
+    InstantiateGlobalStencil, InstantiateModuleStencil, ModuleEvaluate, ModuleLink,
+    StartCollectingDelazifications, StartCollectingDelazifications1,
+};
 use mozjs::rust::{CompileOptionsWrapper, Runtime, Stencil as OwnedStencil};
 
 mod stencil_common;
@@ -72,7 +77,7 @@ fn serial() -> MutexGuard<'static, ()> {
 /// Stencils of `source` compiled with a context in a runtime that is gone when they are returned:
 /// one that still had its code then, never instantiated, one whose script collected into it, and
 /// one that the runtime's thread gave its code up for after another thread encoded it.
-fn kept_past_their_runtime(source: &str) -> Vec<OwnedStencil> {
+fn kept_past_their_runtime(source: &str, module: bool) -> Vec<OwnedStencil> {
     let mut runtime = Runtime::new(engine());
     let cx = runtime.cx();
     rooted!(&in(cx) let global = new_global(cx));
@@ -80,19 +85,29 @@ fn kept_past_their_runtime(source: &str) -> Vec<OwnedStencil> {
     let cx = &mut *realm;
     let options = CompileOptionsWrapper::new(cx, c"https://example.com/k.js".to_owned(), 1);
     let kept: Vec<_> = (0..3)
-        .map(|_| compile(cx, &options, source, false))
+        .map(|_| compile(cx, &options, source, module))
         .collect();
     encode_on_another_thread(&kept[2]);
     unsafe { mozjs::rust::wrappers2::JS_MaybeGC(cx) };
     let instantiate_options = instantiate_options(&options);
-    rooted!(&in(cx) let script = unsafe {
-        InstantiateGlobalStencil(cx, &instantiate_options, *kept[1], ptr::null_mut())
-    });
-    assert!(!script.is_null());
     let mut collecting = CollectDelazificationsResult::NotSupported;
-    assert!(unsafe {
-        StartCollectingDelazifications(cx, script.handle(), *kept[1], &mut collecting)
-    });
+    if module {
+        rooted!(&in(cx) let record = unsafe {
+            InstantiateModuleStencil(cx, &instantiate_options, *kept[1], ptr::null_mut())
+        });
+        assert!(!record.is_null());
+        assert!(unsafe {
+            StartCollectingDelazifications1(cx, record.handle(), *kept[1], &mut collecting)
+        });
+    } else {
+        rooted!(&in(cx) let script = unsafe {
+            InstantiateGlobalStencil(cx, &instantiate_options, *kept[1], ptr::null_mut())
+        });
+        assert!(!script.is_null());
+        assert!(unsafe {
+            StartCollectingDelazifications(cx, script.handle(), *kept[1], &mut collecting)
+        });
+    }
     assert_eq!(collecting, CollectDelazificationsResult::NewlyStarted);
     kept
 }
@@ -103,15 +118,62 @@ fn kept_past_their_runtime(source: &str) -> Vec<OwnedStencil> {
 #[test]
 fn stencils_kept_past_their_runtime_are_freed() {
     let _serial = serial();
-    drop(kept_past_their_runtime("1"));
-    let source = format!(
-        "var keep = function keep() {{ return 1; }};\n/*{}*/\nkeep;",
-        "x".repeat(1 << 20)
-    );
-    let before = ALLOCATED.load(Ordering::Relaxed);
-    drop(kept_past_their_runtime(&source));
-    let left = ALLOCATED.load(Ordering::Relaxed) - before;
-    assert!(left < 64 * 1024, "{left} bytes left");
+    drop(kept_past_their_runtime("1", false));
+    drop(kept_past_their_runtime("1", true));
+    for (module, source) in [
+        (
+            false,
+            format!(
+                "var keep = function keep() {{ return 1; }};\n/*{}*/\nkeep;",
+                "x".repeat(1 << 20)
+            ),
+        ),
+        (
+            true,
+            format!(
+                "export function keep() {{ return 1; }}\n/*{}*/",
+                "x".repeat(1 << 20)
+            ),
+        ),
+    ] {
+        let before = ALLOCATED.load(Ordering::Relaxed);
+        drop(kept_past_their_runtime(&source, module));
+        let left = ALLOCATED.load(Ordering::Relaxed) - before;
+        assert!(left < 64 * 1024, "{left} bytes left");
+    }
+}
+
+/// When the collection of a module compiled in its realm ends after the module was linked and
+/// evaluated, as Servo's bytecode cache ends it before it encodes after the load, the stencil's
+/// bytecode is written from that module (patch Q89), which an encoding then only copies: it is
+/// allocated when the collection ends, not compiled again from the source for the encoding.
+#[test]
+fn ending_a_module_collection_writes_its_bytecode() {
+    let _serial = serial();
+    let source: String = (0..4000)
+        .map(|i| format!("export function f{i}(a) {{ return a + {i}; }}\n"))
+        .collect();
+    with_realm(|cx| unsafe {
+        let options = CompileOptionsWrapper::new(cx, c"https://example.com/w.js".to_owned(), 1);
+        let stencil = compile(cx, &options, &source, true);
+        rooted!(&in(cx) let record = InstantiateModuleStencil(cx, &instantiate_options(&options), *stencil, ptr::null_mut()));
+        assert!(!record.is_null());
+        let mut collecting = CollectDelazificationsResult::NotSupported;
+        assert!(StartCollectingDelazifications1(
+            cx,
+            record.handle(),
+            *stencil,
+            &mut collecting
+        ));
+        assert_eq!(collecting, CollectDelazificationsResult::NewlyStarted);
+        assert!(ModuleLink(cx, record.handle()));
+        rooted!(&in(cx) let mut promise = UndefinedValue());
+        assert!(ModuleEvaluate(cx, record.handle(), promise.handle_mut()));
+        let before = ALLOCATED.load(Ordering::Relaxed);
+        AbortCollectingDelazifications1(record.get());
+        let written = ALLOCATED.load(Ordering::Relaxed) - before;
+        assert!(written > 100_000, "{written} bytes written");
+    });
 }
 
 /// A stencil decoded without copying (`decode_stencil_borrowing`, or the JSAPI's `DecodeStencil`

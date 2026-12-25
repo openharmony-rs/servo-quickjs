@@ -12,18 +12,21 @@
 //! `ConvertFrontendErrorsToRuntimeErrors` compiles it again in the caller's runtime, which throws
 //! the error a compilation there would have thrown.
 //!
-//! A classic script compiled with a context is compiled in that context's runtime and realm
-//! instead, without a debugger: the stencil keeps the code, which the first instantiation there
-//! uses as it is while the stencil still has it, and writes the bytecode from it, if it has none,
-//! when it is encoded with a context of that runtime or instantiated again. When a script starts
-//! to collect delazifications into the stencil, whose record keeps the stencil, the stencil gives
-//! the code up, as the code keeps its realm: if the script is that code, the bytecode is written
-//! from it when the collection ends, if the stencil has none and the code is still there, which an
-//! encoding usually follows, so that it can be encoded on any thread; any other code of the
-//! runtime's it writes the bytecode from first. Such "live" code is the runtime's, so the stencil
-//! also gives it up when the runtime is destroyed. Without it, the bytecode is compiled again from
-//! the source in a runtime of its own, as for an encoding or another instantiation while the
-//! stencil's own script collects, and for an encoding with a frontend context or a null context
+//! A classic script or module compiled with a context is compiled in that context's runtime and
+//! realm instead, without a debugger: the stencil keeps the code, which the first instantiation
+//! there uses as it is while the stencil still has it, and writes the bytecode from it, if it has
+//! none, when it is encoded with a context of that runtime or instantiated again; a module's
+//! bytecode is that of its code also after it was linked and evaluated (patch Q89). Until an
+//! instantiation takes it, a module is off its realm's list of modules, which would keep it until
+//! the realm dies (Q89), so that only the stencil keeps it, as it keeps a script's code. When a
+//! script starts to collect delazifications into the stencil, whose record keeps the stencil, the
+//! stencil gives the code up, as the code keeps its realm: if the script is that code, the bytecode
+//! is written from it when the collection ends, if the stencil has none and the code is still
+//! there, which an encoding usually follows, so that it can be encoded on any thread; any other
+//! code of the runtime's it writes the bytecode from first. Such "live" code is the runtime's, so
+//! the stencil also gives it up when the runtime is destroyed. Without it, the bytecode is compiled
+//! again from the source in a runtime of its own, as for an encoding or another instantiation while
+//! the stencil's own script collects, and for an encoding with a frontend context or a null context
 //! that finds no bytecode, also on the runtime's thread.
 //!
 //! Once the stencil has its bytecode, however it got it, it gives the code up (`Stencil::settle`),
@@ -79,7 +82,8 @@ struct LiveCode {
     rt: *mut q::JSRuntime,
     /// The realm the code was compiled in, which the code keeps alive.
     realm: *mut q::JSContext,
-    /// A counted `JS_TAG_FUNCTION_BYTECODE`.
+    /// A counted `JS_TAG_FUNCTION_BYTECODE`, or a counted `JS_TAG_MODULE` that is off its realm's
+    /// list of modules until an instantiation takes it (patch Q89).
     code: q::JSValue,
     /// Whether an instantiation was given the code; later ones read the bytecode.
     instantiated: bool,
@@ -133,6 +137,9 @@ impl Stencil {
             .as_mut()
             .filter(|l| l.rt == cx.rt && l.realm == cx.qctx() && !l.instantiated)?;
         l.instantiated = true;
+        if l.code.tag() == q::JS_TAG_MODULE {
+            q::JS_AttachModule(l.realm, l.code.ptr() as *mut q::JSModuleDef);
+        }
         Some(q::JS_DupValueRT(l.rt, l.code))
     }
 
@@ -749,7 +756,7 @@ pub(crate) unsafe fn CompileModuleScriptToStencil3(
     }
 }
 
-/// Compilation with a context. A classic script is compiled in `cx`'s runtime and realm unless a
+/// Compilation with a context. A script or module is compiled in `cx`'s runtime and realm unless a
 /// debugger is active (`compile_live`). Anything else is compiled in a runtime of its own, as with
 /// a frontend context without a quota (`FrontendContext::stack_quota`), not within `cx`'s quota,
 /// and a failure is thrown in `cx` at once, as the caller has no later step at which to convert
@@ -798,8 +805,8 @@ unsafe fn compile_utf16_with_context(
     compile_with_context(cx, options, text.as_ptr(), text.len(), kind)
 }
 
-/// Compiles a classic script in `cx`'s current realm, for a stencil that keeps the code; a null
-/// stencil with the error pending if compiling fails. `None` for modules, outside a realm, while a
+/// Compiles a classic script or module in `cx`'s current realm, for a stencil that keeps the code;
+/// a null stencil with the error pending if compiling fails. `None` outside a realm, while a
 /// debugger is active, whose instantiations compile the script again, and while an exception is
 /// pending, which QuickJS's parser can replace with an error it throws while it looks ahead.
 ///
@@ -814,10 +821,7 @@ unsafe fn compile_live(
 ) -> Option<*mut root::JS::Stencil> {
     let cx = Cx::from_raw(cx);
     tidy_stencils(cx.rt);
-    if kind != StencilKind::GlobalScript
-        || cx.current_realm().is_null()
-        || cx.debugger.is_active()
-        || q::JS_HasException(cx.qctx()) != 0
+    if cx.current_realm().is_null() || cx.debugger.is_active() || q::JS_HasException(cx.qctx()) != 0
     {
         return None;
     }
@@ -826,6 +830,10 @@ unsafe fn compile_live(
     let code = eval(cx, options, &source, compile_flags(kind));
     if q::JS_IsException(code) != 0 {
         return Some(ptr::null_mut());
+    }
+    if kind == StencilKind::Module {
+        // A module that no instantiation takes goes with the stencil, as bytecode would.
+        q::JS_DetachModule(cx.qctx(), code.ptr() as *mut q::JSModuleDef);
     }
     let stencil = Box::into_raw(Box::new(Stencil::new(
         None,
@@ -1772,8 +1780,8 @@ pub(crate) unsafe fn PrepareForInstantiate(
 }
 
 /// Reads the stencil's script (`module` false) or module from its bytecode, with the text the
-/// functions' source ranges refer to. The first instantiation of a script compiled in the calling
-/// realm takes its code instead.
+/// functions' source ranges refer to. The first instantiation of a script or module compiled in
+/// the calling realm takes its code instead.
 ///
 /// # Safety
 /// `cx` is the calling thread's runtime, in a realm, and `stencil` a reference the caller holds.
@@ -1845,9 +1853,10 @@ pub(crate) unsafe fn InstantiateGlobalStencil(
 }
 
 /// Instantiates the module of a stencil in the calling realm: the module record QuickJS reads from
-/// the stencil's bytecode with its own [[ScriptOrModule]] record (patch Q58), linked later through
-/// `JS_LinkModule` (patch Q7). With a debugger, the module is compiled again from its source, as a
-/// script is, so that it has SpiderMonkey's statement positions and sourceURL.
+/// the stencil's bytecode with its own [[ScriptOrModule]] record (patch Q58), or the first time in
+/// the realm it was compiled in the module compiled there, linked later through `JS_LinkModule`
+/// (patch Q7). With a debugger, the module is compiled again from its source, as a script is, so
+/// that it has SpiderMonkey's statement positions and sourceURL.
 ///
 /// # Safety
 /// As `InstantiateGlobalStencil`.
@@ -1967,6 +1976,8 @@ unsafe fn instantiate_module_for_debuggers(
         }
         return super::module::new_module_object(cx, module, super::module::ModuleKind::JavaScript);
     };
+    // Live code of another runtime goes to that runtime's thread, as for a read.
+    stencil.hand_over(cx.rt);
     let buf = &source.buffer;
     let mut module = q::JS_Eval(
         cx.qctx(),
