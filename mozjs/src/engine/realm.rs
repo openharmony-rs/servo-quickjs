@@ -306,10 +306,19 @@ pub(crate) unsafe fn EnterRealm(
     old as *mut root::JS::Realm
 }
 
+/// Makes `oldRealm` current again, as SpiderMonkey does, also when the leaves of realms entered
+/// since were skipped, such as by a panic unwinding past an `EnterRealm`/`LeaveRealm` pair: the
+/// entries they left are released, down to the nearest one of `oldRealm`.
 pub(crate) unsafe fn LeaveRealm(cx: *mut root::JSContext, oldRealm: *mut root::JS::Realm) {
     let cx = Cx::from_raw(cx);
     cx.leave_realm();
-    debug_assert_eq!(cx.current_realm() as *mut root::JS::Realm, oldRealm);
+    let old = oldRealm as *mut RealmData;
+    if cx.current_realm() != old && (old.is_null() || cx.realm_stack.to_vec().contains(&old)) {
+        while cx.current_realm() != old {
+            cx.leave_realm();
+        }
+    }
+    debug_assert_eq!(cx.current_realm(), old);
 }
 
 pub(crate) unsafe fn GetCurrentRealmOrNull(cx: *mut root::JSContext) -> *mut root::JS::Realm {

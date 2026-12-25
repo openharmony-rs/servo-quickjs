@@ -117,6 +117,7 @@ The cost is memory: values stay alive until the end of the task. A build with `Q
 - **Global `this`** is a separate value, the WindowProxy, set via patch Q2.
 - **Entering a realm:**
   - `JSAutoRealm`, `EnterRealm` / `LeaveRealm` and `AutoRealm` push and pop the realm stack in `Cx`.
+  - `LeaveRealm(cx, old)` makes `old` current, as SpiderMonkey does: after leaves that a panic skipped, it pops down to the nearest entry of `old`.
   - `GetCurrentRealmOrNull` and `CurrentGlobalOrNull` read the top of that stack.
 - **The realm of a DOM object** is stored in `ObjectData`, because QuickJS objects don't record their realm.
 - **Other objects** (e.g. promises QuickJS creates): functions, promise resolving functions and proxies know their realm (patches Q6, Q18, Q13); any other object takes the realm of the first prototype whose realm is known, or of the realm whose `Object.prototype` ends its chain; else the current realm.
