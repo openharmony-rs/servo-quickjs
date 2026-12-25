@@ -33,6 +33,8 @@ pub(crate) struct RuntimeHooks {
     interrupt_requested: Arc<AtomicBool>,
     /// While a promise operation defers interrupts: the innermost stack frame when it began.
     interrupts_deferred_at: Cell<Option<usize>>,
+    /// While the shim runs script of its own where SpiderMonkey runs none (`holding_interrupts`).
+    interrupts_held: Cell<bool>,
     security_callbacks: Cell<*const root::JSSecurityCallbacks>,
 }
 
@@ -46,6 +48,7 @@ impl Default for RuntimeHooks {
             interrupt_callbacks: Default::default(),
             interrupt_requested: Default::default(),
             interrupts_deferred_at: Cell::new(None),
+            interrupts_held: Cell::new(false),
             security_callbacks: Cell::new(ptr::null()),
         }
     }
@@ -77,6 +80,15 @@ unsafe fn handle<T>(ptr: *const T) -> root::JS::Handle<T> {
     root::JS::Handle::from_marked_location(ptr)
 }
 
+/// Restores the value a cell had, when dropped.
+struct Restore<'a, T: Copy>(&'a Cell<T>, T);
+
+impl<T: Copy> Drop for Restore<'_, T> {
+    fn drop(&mut self) {
+        self.0.set(self.1);
+    }
+}
+
 fn object_or_undefined(obj: *mut root::JSObject) -> q::JSValue {
     if obj.is_null() {
         q::JS_UNDEFINED
@@ -98,12 +110,6 @@ unsafe fn promise_state(promise: *mut root::JSObject) -> Option<q::JSPromiseStat
 /// settling a promise never fails there because an interrupt was requested. Script that `f` runs,
 /// such as a `then` getter, an executor or module code, stays interruptible.
 pub(crate) unsafe fn deferring_interrupts<R>(cx: *mut root::JSContext, f: impl FnOnce() -> R) -> R {
-    struct Restore<'a>(&'a Cell<Option<usize>>, Option<usize>);
-    impl Drop for Restore<'_> {
-        fn drop(&mut self) {
-            self.0.set(self.1);
-        }
-    }
     let cx = Cx::from_raw(cx);
     let deferred_at = &cx.hooks.interrupts_deferred_at;
     let mark = super::error::innermost_frame(cx);
@@ -809,15 +815,28 @@ pub(crate) unsafe fn JS_RequestInterruptCallbackCanWait(cx: *mut root::JSContext
     request_interrupt(cx);
 }
 
+/// Runs `f`, script of the shim's own where SpiderMonkey runs none, such as installing the
+/// debugger's emulation, with a requested interrupt left pending for the next script.
+#[cfg(qjs_debugger)]
+pub(crate) fn holding_interrupts<R>(cx: &Cx, f: impl FnOnce() -> R) -> R {
+    let held = &cx.hooks.interrupts_held;
+    let _restore = Restore(held, held.replace(true));
+    f()
+}
+
 /// QuickJS polls this while running script and on every call; a positive result terminates the
-/// script with an uncatchable exception. While a promise operation defers interrupts and no script
-/// runs in it, a requested interrupt stays pending, and the negative result makes QuickJS poll again
-/// at its next check (Q36), so a loop that keeps creating promises can't defer it forever.
+/// script with an uncatchable exception. While the shim holds interrupts, or a promise operation
+/// defers them and no script runs in it, a requested interrupt stays pending, and the negative
+/// result makes QuickJS poll again at its next check (Q36), so a loop that keeps creating promises
+/// can't defer it forever, and the next call or loop iteration in that realm polls again.
 unsafe extern "C" fn interrupt_handler(rt: *mut q::JSRuntime, opaque: *mut c_void) -> c_int {
     let _ = rt;
     let cx = hook_cx(opaque);
     if !cx.hooks.interrupt_requested.load(Ordering::SeqCst) {
         return 0;
+    }
+    if cx.hooks.interrupts_held.get() {
+        return -1;
     }
     if let Some(mark) = cx.hooks.interrupts_deferred_at.get() {
         if !super::error::script_since(cx, mark) {
