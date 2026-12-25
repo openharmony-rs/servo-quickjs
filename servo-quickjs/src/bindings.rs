@@ -216,6 +216,12 @@ unsafe extern "C" {
     pub fn JS_UpdateStackTop(rt: *mut JSRuntime);
 }
 unsafe extern "C" {
+    pub fn JS_GetStackLimit(rt: *mut JSRuntime) -> usize;
+}
+unsafe extern "C" {
+    pub fn JS_SetStackLimit(rt: *mut JSRuntime, stack_limit: usize);
+}
+unsafe extern "C" {
     pub fn JS_NewRuntime2(
         mf: *const JSMallocFunctions,
         opaque: *mut ::std::os::raw::c_void,

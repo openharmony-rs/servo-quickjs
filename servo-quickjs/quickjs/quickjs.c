@@ -3205,6 +3205,17 @@ void JS_UpdateStackTop(JSRuntime *rt)
     update_stack_limit(rt);
 }
 
+/* Servo: the native stack limit of 'rt' as an address (Q94) */
+uintptr_t JS_GetStackLimit(JSRuntime *rt)
+{
+    return rt->stack_limit;
+}
+
+void JS_SetStackLimit(JSRuntime *rt, uintptr_t stack_limit)
+{
+    rt->stack_limit = stack_limit;
+}
+
 static inline BOOL is_strict_mode(JSContext *ctx)
 {
     JSStackFrame *sf = ctx->rt->current_stack_frame;

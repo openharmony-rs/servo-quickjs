@@ -414,6 +414,11 @@ void JS_SetMaxStackSize(JSRuntime *rt, size_t stack_size);
 /* should be called when changing thread to update the stack top value
    used to check stack overflow. */
 void JS_UpdateStackTop(JSRuntime *rt);
+/* Servo: the lowest address that the native stack may reach while 'rt' runs code
+   on it before a stack overflow, or 0 without a limit (Q94). JS_SetStackLimit()
+   sets it until the next JS_SetMaxStackSize() or JS_UpdateStackTop(). */
+uintptr_t JS_GetStackLimit(JSRuntime *rt);
+void JS_SetStackLimit(JSRuntime *rt, uintptr_t stack_limit);
 JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque);
 void JS_FreeRuntime(JSRuntime *rt);
 /* Servo: the callback runs synchronously and may inspect the runtime's memory usage. */
