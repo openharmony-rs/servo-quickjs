@@ -370,34 +370,47 @@ fn encode_without_source(cx: &mut JSContext, stencil: *mut Stencil) -> Vec<u8> {
     }
 }
 
-/// Decodes `bytes`, given `text`.
-fn decode_given(
+/// Decodes `bytes`, given `text`, and borrowing them if `borrow`.
+///
+/// # Safety
+/// With `borrow`, `bytes` stays alive and unchanged until every reference to the stencil but a
+/// collection's, which reads a copy, is released.
+unsafe fn decode_given(
     cx: &mut JSContext,
     options: &CompileOptionsWrapper,
     bytes: &[u8],
-    text: &str,
+    text: Option<&str>,
+    borrow: bool,
 ) -> Result<OwnedStencil, TranscodeResult> {
+    let (raw, data, len) = (cx.raw_cx(), bytes.as_ptr(), bytes.len());
     let mut stencil = ptr::null_mut();
-    let result = unsafe {
-        mozjs::quickjs::decode_stencil_with_source(
-            cx.raw_cx(),
+    let result = match (borrow, text) {
+        (true, _) => mozjs::quickjs::decode_stencil_borrowing(
+            raw,
             options.ptr,
-            bytes.as_ptr(),
-            bytes.len(),
+            data,
+            len,
             text,
             &mut stencil,
-        )
+        ),
+        (false, Some(text)) => mozjs::quickjs::decode_stencil_with_source(
+            raw,
+            options.ptr,
+            data,
+            len,
+            text,
+            &mut stencil,
+        ),
+        (false, None) => return decode(cx, options, bytes),
     };
     if result != TranscodeResult::Ok {
         assert!(stencil.is_null());
         return Err(result);
     }
-    Ok(unsafe {
-        OwnedStencil::from_raw(already_AddRefed {
-            _phantom_0: Default::default(),
-            mRawPtr: stencil,
-        })
-    })
+    Ok(OwnedStencil::from_raw(already_AddRefed {
+        _phantom_0: Default::default(),
+        mRawPtr: stencil,
+    }))
 }
 
 /// The text given to a decoder must have the encoded text's length, also for an encoding with
@@ -411,23 +424,25 @@ fn given_text_has_the_encoded_length() {
         let without = encode_without_source(cx, *stencil);
         let longer = format!("{SOURCE} ");
         for bytes in [&without, &with_text] {
-            for text in [&longer[..], &SOURCE[..SOURCE.len() - 1], ""] {
-                assert_eq!(
-                    decode_given(cx, &options, bytes, text).err(),
-                    Some(TranscodeResult::Failure_BadDecode)
-                );
-                assert!(!JS_IsExceptionPending(cx));
+            for borrow in [false, true] {
+                for text in [&longer[..], &SOURCE[..SOURCE.len() - 1], ""] {
+                    assert_eq!(
+                        decode_given(cx, &options, bytes, Some(text), borrow).err(),
+                        Some(TranscodeResult::Failure_BadDecode)
+                    );
+                    assert!(!JS_IsExceptionPending(cx));
+                }
+                let decoded = decode_given(cx, &options, bytes, Some(SOURCE), borrow).unwrap();
+                assert_eq!(run(cx, &options, &decoded).to_int32(), 42);
             }
-            let decoded = decode_given(cx, &options, bytes, SOURCE).unwrap();
-            assert_eq!(run(cx, &options, &decoded).to_int32(), 42);
         }
     });
 }
 
 /// Functions keep their source through an encoding with the script's text, and through one
-/// without it when the decoder is given the text (patch Q81). The encoding without the text has
-/// none of it, neither the stencil's part nor the bytecode, whose functions only keep their
-/// ranges, and a decoder not given it rejects it.
+/// without it when the decoder is given the text (patch Q81), whether the decoder copies or
+/// borrows the bytecode. The encoding without the text has none of it, neither the stencil's part
+/// nor the bytecode, whose functions only keep their ranges, and a decoder not given it rejects it.
 #[test]
 fn function_source_survives_transcoding() {
     const F: &str = "function f(a) { /* the text of f */ return a * 2; }";
@@ -445,15 +460,14 @@ fn function_source_survives_transcoding() {
             decode(cx, &options, &without).err(),
             Some(TranscodeResult::Failure_BadDecode)
         );
-        for decoded in [
-            decode(cx, &options, &with_text),
-            decode_given(cx, &options, &without, &source),
-        ] {
-            let decoded = decoded.unwrap();
-            let f = run(cx, &options, &decoded).to_string();
-            let f = mozjs::conversions::jsstr_to_string(cx, ptr::NonNull::new(f).unwrap());
-            assert_eq!(f, F);
-            assert_eq!(encode(cx, *decoded).unwrap(), with_text);
+        for (bytes, text) in [(&with_text, None), (&without, Some(&source[..]))] {
+            for borrow in [false, true] {
+                let decoded = decode_given(cx, &options, bytes, text, borrow).unwrap();
+                let f = run(cx, &options, &decoded).to_string();
+                let f = mozjs::conversions::jsstr_to_string(cx, ptr::NonNull::new(f).unwrap());
+                assert_eq!(f, F, "borrow={borrow}");
+                assert_eq!(encode(cx, *decoded).unwrap(), with_text);
+            }
         }
     });
 }
@@ -745,4 +759,42 @@ fn compiled_while_a_debugger_is_active() {
         encode(cx, *stencil).unwrap(),
         encode(cx, *compile_in_own_runtime(&options, KEEPER, false)).unwrap()
     );
+}
+
+/// A collection started on a stencil decoded without copying copies the bytecode: the reference
+/// the collection holds, which Finish hands out, outlives the caller's, after which the caller
+/// may free its buffer.
+#[test]
+fn collection_copies_borrowed_bytecode() {
+    with_global(|cx| unsafe {
+        let options = CompileOptionsWrapper::new(cx, c"https://example.com/c.js".to_owned(), 1);
+        let compiled = compile(cx, &options, SOURCE, false);
+        let bytes = encode(cx, *compiled).unwrap();
+        let mut buffer = bytes.clone();
+        let decoded = decode_given(cx, &options, &buffer, None, true).unwrap();
+        rooted!(&in(cx) let script = instantiate(cx, &options, &decoded));
+        let mut collecting = CollectDelazificationsResult::NotSupported;
+        assert!(StartCollectingDelazifications(
+            cx,
+            script.handle(),
+            *decoded,
+            &mut collecting,
+        ));
+        assert_eq!(collecting, CollectDelazificationsResult::NewlyStarted);
+        drop(decoded);
+        buffer.fill(0);
+        drop(buffer);
+        let mut finished = ptr::null_mut();
+        assert!(mozjs::rust::wrappers2::FinishCollectingDelazifications(
+            cx,
+            script.handle(),
+            &mut finished,
+        ));
+        let finished = OwnedStencil::from_raw(already_AddRefed {
+            _phantom_0: Default::default(),
+            mRawPtr: finished,
+        });
+        assert_eq!(encode(cx, *finished).unwrap(), bytes);
+        assert_eq!(run(cx, &options, &finished).to_int32(), 42);
+    });
 }

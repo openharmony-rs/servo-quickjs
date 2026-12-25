@@ -8,6 +8,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::ptr;
 use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 use mozjs::jsapi::JS::CollectDelazificationsResult;
 use mozjs::realm::AutoRealm;
@@ -16,7 +17,9 @@ use mozjs::rust::wrappers2::{InstantiateGlobalStencil, StartCollectingDelazifica
 use mozjs::rust::{CompileOptionsWrapper, Runtime, Stencil as OwnedStencil};
 
 mod stencil_common;
-use stencil_common::{compile, encode_on_another_thread, engine, instantiate_options, new_global};
+use stencil_common::{
+    compile, encode, encode_on_another_thread, engine, instantiate_options, new_global, with_realm,
+};
 
 /// The bytes the process's Rust code has allocated and not freed.
 static ALLOCATED: AtomicIsize = AtomicIsize::new(0);
@@ -60,6 +63,12 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static GLOBAL: Counting = Counting;
 
+/// The tests count the process's allocations, so they take turns.
+fn serial() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Stencils of `source` compiled with a context in a runtime that is gone when they are returned:
 /// one that still had its code then, never instantiated, one whose script collected into it, and
 /// one that the runtime's thread gave its code up for after another thread encoded it.
@@ -93,6 +102,7 @@ fn kept_past_their_runtime(source: &str) -> Vec<OwnedStencil> {
 /// code the runtime's thread gave up when another thread encoded it, with the reference it got.
 #[test]
 fn stencils_kept_past_their_runtime_are_freed() {
+    let _serial = serial();
     drop(kept_past_their_runtime("1"));
     let source = format!(
         "var keep = function keep() {{ return 1; }};\n/*{}*/\nkeep;",
@@ -102,4 +112,69 @@ fn stencils_kept_past_their_runtime_are_freed() {
     drop(kept_past_their_runtime(&source));
     let left = ALLOCATED.load(Ordering::Relaxed) - before;
     assert!(left < 64 * 1024, "{left} bytes left");
+}
+
+/// A stencil decoded without copying (`decode_stencil_borrowing`, or the JSAPI's `DecodeStencil`
+/// with `borrowBuffer`) reads its bytecode from the caller's buffer: decoding it allocates less
+/// than a decoding that copies, by about the size of the bytecode.
+#[test]
+fn borrowing_decodes_copy_no_bytecode() {
+    let _serial = serial();
+    let source: String = (0..4000)
+        .map(|i| format!("function f{i}(a) {{ return a + {i}; }}\n"))
+        .collect();
+    with_realm(|cx| unsafe {
+        let options = CompileOptionsWrapper::new(cx, c"https://example.com/b.js".to_owned(), 1);
+        let stencil = compile(cx, &options, &source, false);
+        let mut bytes = encode(cx, *stencil).unwrap();
+        let bytecode = (bytes.len() - source.len()) as isize;
+        let mut allocated = |jsapi: bool, borrow: bool| {
+            let before = ALLOCATED.load(Ordering::Relaxed);
+            let mut decoded = ptr::null_mut();
+            let result = match (jsapi, borrow) {
+                (false, true) => mozjs::quickjs::decode_stencil_borrowing(
+                    cx.raw_cx(),
+                    options.ptr,
+                    bytes.as_ptr(),
+                    bytes.len(),
+                    None,
+                    &mut decoded,
+                ),
+                (false, false) => mozjs::glue::DecodeStencil_C(
+                    cx.raw_cx(),
+                    options.ptr,
+                    bytes.as_ptr(),
+                    bytes.len(),
+                    &mut decoded,
+                ),
+                (true, _) => {
+                    let mut options: mozjs::jsapi::ReadOnlyDecodeOptions = std::mem::zeroed();
+                    options.borrowBuffer = borrow;
+                    let range = mozjs::jsapi::TranscodeRange {
+                        _phantom_0: std::marker::PhantomData,
+                        mStart: mozjs::jsapi::mozilla::RangedPtr {
+                            _phantom_0: std::marker::PhantomData,
+                            mPtr: bytes.as_mut_ptr(),
+                        },
+                        mEnd: mozjs::jsapi::mozilla::RangedPtr {
+                            _phantom_0: std::marker::PhantomData,
+                            mPtr: bytes.as_mut_ptr().add(bytes.len()),
+                        },
+                    };
+                    mozjs::rust::wrappers2::DecodeStencil(cx, &options, &range, &mut decoded)
+                }
+            };
+            assert_eq!(result, mozjs::jsapi::JS::TranscodeResult::Ok);
+            let allocated = ALLOCATED.load(Ordering::Relaxed) - before;
+            mozjs::jsapi::StencilRelease(decoded);
+            allocated
+        };
+        for jsapi in [false, true] {
+            let (copied, borrowed) = (allocated(jsapi, false), allocated(jsapi, true));
+            assert!(
+                copied - borrowed > bytecode / 2,
+                "jsapi={jsapi}: copied {copied}, borrowed {borrowed}, bytecode about {bytecode}"
+            );
+        }
+    });
 }

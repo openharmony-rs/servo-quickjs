@@ -275,12 +275,17 @@ pub fn stencil_hand_overs(stencil: *mut crate::jsapi::JS::Stencil) -> usize {
 }
 
 /// Encodes a stencil like `EncodeStencil_C`, but without the script's text (patch Q81), only its
-/// length: the encoding can then only be decoded by `decode_stencil_with_source`, given the same
-/// text. For an embedder that has the script's text when it decodes, such as a cache whose entries
-/// are validated against the script's body.
+/// length: the encoding can then only be decoded given the same text (`decode_stencil_with_source`
+/// or `decode_stencil_borrowing`). For an embedder that has the script's text when it decodes,
+/// such as a cache whose entries are validated against the script's body. A stencil that is
+/// compiled again gets the stack limit of `cx`'s runtime, or with a null `cx` QuickJS's default;
+/// either is bounded by nine tenths of the thread's stack where the shim knows the stack (Linux,
+/// Android, OpenHarmony, Apple's systems), also when the runtime's quota
+/// (`JS_SetNativeStackQuota`) reaches further, which its direct compilations keep.
 ///
 /// # Safety
-/// As `EncodeStencil_C`: `cx` and `stencil` must be live; on success the caller frees
+/// As `EncodeStencil_C`: `stencil` must be live, and `cx` the calling thread's context or null,
+/// as on a thread without a runtime (`EncodeStencilOffThread_C`); on success the caller frees
 /// `*out_data` with `FreeTranscodeBuffer`.
 pub unsafe fn encode_stencil_without_source(
     cx: *mut crate::jsapi::JSContext,
@@ -309,7 +314,44 @@ pub unsafe fn decode_stencil_with_source(
     source: &str,
     out_stencil: *mut *mut crate::jsapi::JS::Stencil,
 ) -> crate::jsapi::JS::TranscodeResult {
-    crate::engine::decode_stencil_with_text(cx, options, data, len, source.as_bytes(), out_stencil)
+    crate::engine::decode_stencil_with_text(
+        cx,
+        options,
+        data,
+        len,
+        Some(source.as_bytes()),
+        false,
+        out_stencil,
+    )
+}
+
+/// Decodes like `DecodeStencil_C`, or like `decode_stencil_with_source` when given the script's
+/// text, without copying the bytecode: the stencil reads it from `data` when it is instantiated
+/// or encoded. A collection of delazifications started on the stencil copies it first, so that
+/// the reference the collection holds, which `FinishCollectingDelazifications` hands out, never
+/// reads `data`.
+///
+/// # Safety
+/// As `DecodeStencil_C`, and the `len` bytes at `data` stay alive and unchanged until every
+/// reference to the stencil that the caller holds or handed out is released, also on other
+/// threads: the one this returns and any added with `StencilAddRef`.
+pub unsafe fn decode_stencil_borrowing(
+    cx: *mut crate::jsapi::JSContext,
+    options: *const crate::jsapi::JS::ReadOnlyCompileOptions,
+    data: *const u8,
+    len: usize,
+    source: Option<&str>,
+    out_stencil: *mut *mut crate::jsapi::JS::Stencil,
+) -> crate::jsapi::JS::TranscodeResult {
+    crate::engine::decode_stencil_with_text(
+        cx,
+        options,
+        data,
+        len,
+        source.map(str::as_bytes),
+        true,
+        out_stencil,
+    )
 }
 
 /// The live JSObject and DOM stub counts and byte sizes, in the order
