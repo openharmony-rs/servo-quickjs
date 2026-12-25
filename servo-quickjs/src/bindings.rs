@@ -56,6 +56,7 @@ pub const JS_WRITE_OBJ_BYTECODE: u32 = 1;
 pub const JS_WRITE_OBJ_BSWAP: u32 = 2;
 pub const JS_WRITE_OBJ_SAB: u32 = 4;
 pub const JS_WRITE_OBJ_REFERENCE: u32 = 8;
+pub const JS_WRITE_OBJ_NO_SOURCE_TEXT: u32 = 16;
 pub const JS_READ_OBJ_BYTECODE: u32 = 1;
 pub const JS_READ_OBJ_ROM_DATA: u32 = 2;
 pub const JS_READ_OBJ_SAB: u32 = 4;
@@ -2238,6 +2239,14 @@ unsafe extern "C" {
         buf_len: usize,
         eval_flags: ::std::os::raw::c_int,
     ) -> JSValue;
+}
+unsafe extern "C" {
+    pub fn JS_SetScriptSourceText(
+        ctx: *mut JSContext,
+        code: JSValue,
+        text: *const ::std::os::raw::c_char,
+        len: usize,
+    ) -> ::std::os::raw::c_int;
 }
 unsafe extern "C" {
     pub fn JS_EvalFunction(ctx: *mut JSContext, fun_obj: JSValue) -> JSValue;

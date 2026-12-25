@@ -1535,6 +1535,9 @@ JSValue JS_NewResizableArrayBufferCopy(JSContext *ctx, const uint8_t *buf, size_
 #define JS_WRITE_OBJ_REFERENCE (1 << 3) /* allow object references to
                                            encode arbitrary object
                                            graph */
+/* Servo: functions keep their source ranges but not the text of their script,
+   which JS_SetScriptSourceText() gives back after reading (patch Q81) */
+#define JS_WRITE_OBJ_NO_SOURCE_TEXT (1 << 4)
 uint8_t *JS_WriteObject(JSContext *ctx, size_t *psize, JSValueConst obj,
                         int flags);
 uint8_t *JS_WriteObject2(JSContext *ctx, size_t *psize, JSValueConst obj,
@@ -1550,6 +1553,17 @@ JSValue JS_ReadObject(JSContext *ctx, const uint8_t *buf, size_t buf_len,
 JSValue JS_ReadScript(JSContext *ctx, const uint8_t *buf, size_t buf_len, int eval_flags);
 /* Servo: a module's bytecode, with a new [[ScriptOrModule]] record */
 JSValue JS_ReadModule(JSContext *ctx, const uint8_t *buf, size_t buf_len, int eval_flags);
+/* Servo: gives the functions of 'code' (a script's or a module's code, as read)
+   the text of their script, copied, if it was written without it
+   (JS_WRITE_OBJ_NO_SOURCE_TEXT). 'text' must be the input the code was compiled
+   from: only its length is checked, and only if the code has no text yet (code
+   that has it keeps it), and toString() returns ranges of it. Code without a
+   recorded range (no function with source, or stripped) takes any length and
+   keeps nothing. -1 with an exception pending if 'len' is not that length, the
+   stack is too small for the nesting of the functions or memory runs out; a
+   call that fails on the stack can have given the text to the functions it
+   reached first (patch Q81) */
+int JS_SetScriptSourceText(JSContext *ctx, JSValueConst code, const char *text, size_t len);
 /* instantiate and evaluate a bytecode function. Only used when
    reading a script or module with JS_ReadObject() */
 JSValue JS_EvalFunction(JSContext *ctx, JSValue fun_obj);
