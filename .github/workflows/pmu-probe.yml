@@ -1,11 +1,12 @@
-# Probe: do GitHub-hosted runners expose hardware performance counters?
+# Probe: do GitHub-hosted runners expose hardware performance counters, and how exactly do they count?
 # Runs on a push to the branch pmu-probe. Not meant for main.
 name: PMU probe
 on:
   workflow_dispatch:
   push:
     branches: [pmu-probe]
-permissions: {}
+permissions:
+  contents: read
 jobs:
   probe:
     strategy:
@@ -14,84 +15,50 @@ jobs:
         runner: [ubuntu-24.04-arm, ubuntu-22.04-arm, ubuntu-24.04]
     runs-on: ${{ matrix.runner }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Machine
         run: |
           uname -srm
           lscpu | grep -E 'Model name|Vendor|Hypervisor|^CPU\(s\)' || true
           echo "perf_event_paranoid: $(cat /proc/sys/kernel/perf_event_paranoid)"
-          echo "perf_user_access: $(cat /proc/sys/kernel/perf_user_access 2>/dev/null || echo n/a)"
           echo "event sources: $(ls /sys/bus/event_source/devices | tr '\n' ' ')"
           sudo dmesg | grep -i -E 'pmu|perfevents|perf_event' || echo "no PMU lines in dmesg"
-      - name: Counter
+      - name: Build
         run: |
-          cat > probe.c <<'C'
-          #define _GNU_SOURCE
-          #include <errno.h>
-          #include <linux/perf_event.h>
-          #include <stdint.h>
-          #include <stdio.h>
-          #include <string.h>
-          #include <sys/ioctl.h>
-          #include <sys/syscall.h>
-          #include <unistd.h>
-
-          static int open_counter(uint64_t config)
-          {
-              struct perf_event_attr a;
-              memset(&a, 0, sizeof(a));
-              a.type = PERF_TYPE_HARDWARE;
-              a.size = sizeof(a);
-              a.config = config;
-              a.disabled = 1;
-              a.exclude_kernel = 1;
-              a.exclude_hv = 1;
-              return (int)syscall(SYS_perf_event_open, &a, 0, -1, -1, 0);
-          }
-
-          static uint64_t work(uint64_t n)
-          {
-              volatile uint64_t x = 1;
-              for (uint64_t i = 0; i < n; i++) {
-                  x = x * 6364136223846793005ULL + i;
-              }
-              return x;
-          }
-
-          static void measure(const char *name, uint64_t config)
-          {
-              int fd = open_counter(config);
-              if (fd < 0) {
-                  printf("%s: perf_event_open failed: %s\n", name, strerror(errno));
-                  return;
-              }
-              for (int r = 0; r < 5; r++) {
-                  uint64_t v = 0;
-                  ioctl(fd, PERF_EVENT_IOC_RESET, 0);
-                  ioctl(fd, PERF_EVENT_IOC_ENABLE, 0);
-                  work(100000000);
-                  ioctl(fd, PERF_EVENT_IOC_DISABLE, 0);
-                  if (read(fd, &v, sizeof(v)) != sizeof(v)) {
-                      printf("%s: read failed: %s\n", name, strerror(errno));
-                  } else {
-                      printf("%s run %d: %llu\n", name, r, (unsigned long long)v);
-                  }
-              }
-              close(fd);
-          }
-
-          int main(void)
-          {
-              measure("instructions", PERF_COUNT_HW_INSTRUCTIONS);
-              measure("cycles", PERF_COUNT_HW_CPU_CYCLES);
-              measure("branches", PERF_COUNT_HW_BRANCH_INSTRUCTIONS);
-              return 0;
-          }
-          C
-          cc -O1 -o probe probe.c
-          echo "== as the runner user"
-          ./probe
-          echo "== with perf_event_paranoid=-1"
+          Q=servo-quickjs/quickjs
+          mkdir -p out
+          cc --version | head -1
+          cc -O2 -o out/count tools/pmu-probe/count.c
+          cc -O2 -static -o out/loop tools/pmu-probe/loop.c
+          cc -O2 -static -fwrapv -D_GNU_SOURCE -DCONFIG_VERSION="\"$(cat $Q/VERSION)\"" -DJS_NAN_BOX_CHECK_POINTERS -w -I$Q \
+            -o out/qjs-min tools/pmu-probe/qjsmain.c $Q/quickjs.c $Q/dtoa.c $Q/libregexp.c $Q/libunicode.c $Q/cutils.c -lm -lpthread
+          cp tools/pmu-probe/work.js out/
+      - name: Count
+        run: |
           sudo sysctl -w kernel.perf_event_paranoid=-1
-          ./probe
-          echo "== pinned, address randomisation off"
-          setarch "$(uname -m)" -R taskset -c 1 ./probe || echo "setarch or taskset failed"
+          cd out
+          {
+            echo "== loop, 100 M iterations, three runs"
+            for i in 1 2 3; do ./count ./loop 100000000; done
+            echo "== loop, 10 G iterations, two runs"
+            for i in 1 2; do ./count ./loop 10000000000; done
+            echo "== engine, five runs"
+            for i in 1 2 3 4 5; do ./count ./qjs-min work.js; done
+            echo "== engine, address randomisation off, five runs"
+            for i in 1 2 3 4 5; do setarch "$(uname -m)" -R ./count ./qjs-min work.js || echo "failed"; done
+            echo "== engine, four at once, twice"
+            for r in 1 2; do
+              for i in 1 2 3 4; do ./count ./qjs-min work.js & done
+              wait
+            done
+          } 2>&1 | tee results.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pmu-probe-${{ matrix.runner }}
+          path: |
+            out/loop
+            out/qjs-min
+            out/work.js
+            out/results.txt
