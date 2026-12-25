@@ -12,10 +12,10 @@ use std::sync::LazyLock;
 use mozjs::context::JSContext;
 use mozjs::jsapi::{
     CallArgs, ClippedTime, ESClass, GCReason, GetFunctionNativeReserved, HandleValueArray,
-    IsCallable, IsConstructor, JSContext as RawJSContext, JSFunctionSpec, JSJitInfo,
-    JSJitMethodCallArgs, JSNativeWrapper, JSObject, JSPropertySpec_Name, NewArrayObject1,
-    OnNewGlobalHookOption, RegExpFlags, SetFunctionNativeReserved, Value, JSITER_HIDDEN,
-    JSITER_OWNONLY, JSITER_SYMBOLS, JSITER_SYMBOLSONLY, JSPROP_ENUMERATE,
+    IsCallable, IsConstructor, JSContext as RawJSContext, JSFunction, JSFunctionSpec, JSJitInfo,
+    JSJitMethodCallArgs, JSNativeWrapper, JSObject, JSPropertySpec_Name, JS_GetObjectFunction,
+    NewArrayObject1, OnNewGlobalHookOption, RegExpFlags, SetFunctionNativeReserved, Value,
+    JSITER_HIDDEN, JSITER_OWNONLY, JSITER_SYMBOLS, JSITER_SYMBOLSONLY, JSPROP_ENUMERATE,
 };
 use mozjs::jsval::{Int32Value, JSVal, ObjectValue, StringValue, UndefinedValue};
 use mozjs::realm::AutoRealm;
@@ -24,11 +24,11 @@ use mozjs::rust::wrappers2::{
     CheckRegExpSyntax, DateGetMsecSinceEpoch, ExecuteRegExpNoStatics, GetArrayLength,
     GetBuiltinClass, GetPropertyKeys, GetRealmObjectPrototype, GetWeakMapEntry, IsArrayObject,
     JS_ClearPendingException, JS_DefineFunctions, JS_DefineProperty, JS_FreezeObject,
-    JS_GetElement, JS_GetFunctionId, JS_GetPropertyById, JS_HasInstance, JS_IsExceptionPending,
-    JS_NewGlobalObject, JS_NewPlainObject, JS_SetElement, JS_SetProperty, MapEntries, MapGet,
-    MapSet, MapSize, NewArrayObject, NewDateObject, NewFunctionWithReserved, NewMapObject,
-    NewSetObject, NewUCRegExpObject, NewWeakMapObject, ObjectIsDate, SetAdd, SetArrayLength,
-    SetWeakMapEntry, JS_GC,
+    JS_GetElement, JS_GetFunctionId, JS_GetFunctionScript, JS_GetPropertyById, JS_HasInstance,
+    JS_IsExceptionPending, JS_NewGlobalObject, JS_NewPlainObject, JS_SetElement, JS_SetProperty,
+    MapEntries, MapGet, MapSet, MapSize, NewArrayObject, NewDateObject, NewFunctionWithReserved,
+    NewMapObject, NewSetObject, NewUCRegExpObject, NewWeakMapObject, ObjectIsDate, SetAdd,
+    SetArrayLength, SetWeakMapEntry, JS_GC,
 };
 use mozjs::rust::{
     evaluate_script, for_of, CompileOptionsWrapper, HandleObject, IdVector, JSEngine,
@@ -425,6 +425,67 @@ fn reserved_slots() {
         set_global(cx, global, c"funName", StringValue(&*name.get()));
         assert!(eval(cx, global, "funName === 'readReserved'").to_boolean());
         assert_eq!(builtin_class(cx, fun_obj.get()), ESClass::Function);
+    });
+}
+
+/// `JS_GetObjectFunction` returns a `JSFunction` for JavaScript and native functions, but not for
+/// Proxies, bound functions or other callable objects; `JS_GetFunctionScript` returns a script only
+/// for functions written in JavaScript.
+#[test]
+fn function_objects_and_scripts() {
+    with_global(|cx, global| unsafe {
+        let cases = [
+            ("(function f() {})", true, true),
+            ("(() => 1)", true, true),
+            ("(function* g() {})", true, true),
+            ("(async function a() {})", true, true),
+            ("(async function* ag() {})", true, true),
+            ("(class C {})", true, true),
+            ("(function() {}).bind(null)", false, false),
+            ("(() => 1).bind(null)", false, false),
+            ("parseInt", true, false),
+            ("new Proxy(function() {}, {})", false, false),
+            ("({})", false, false),
+        ];
+        for (source, is_function, has_script) in cases {
+            let obj = eval(cx, global, source).to_object();
+            rooted!(&in(cx) let obj = obj);
+            let fun = JS_GetObjectFunction(obj.get());
+            assert_eq!(
+                !fun.is_null(),
+                is_function,
+                "JS_GetObjectFunction({source})"
+            );
+            let script = if !fun.is_null() {
+                rooted!(&in(cx) let fun: *mut JSFunction = fun);
+                let script = JS_GetFunctionScript(cx, fun.handle());
+                if !script.is_null() {
+                    assert_eq!(
+                        mozjs::jsapi::JS_GetGlobalFromScript(script),
+                        global.get(),
+                        "the realm of the script of {source}"
+                    );
+                    // The same function always has the same script.
+                    assert_eq!(JS_GetFunctionScript(cx, fun.handle()), script);
+                }
+                script
+            } else {
+                ptr::null_mut()
+            };
+            assert_eq!(
+                !script.is_null(),
+                has_script,
+                "JS_GetFunctionScript({source})"
+            );
+        }
+
+        // A native function created by the embedder is a JSFunction with no script.
+        rooted!(&in(cx) let native = NewFunctionWithReserved(cx, Some(read_reserved), 0, 0, c"nativeFn".as_ptr()));
+        let native_obj = native.get() as *mut JSObject;
+        let native_fun = JS_GetObjectFunction(native_obj);
+        assert_eq!(native_fun, native.get());
+        rooted!(&in(cx) let native_fun: *mut JSFunction = native_fun);
+        assert!(JS_GetFunctionScript(cx, native_fun.handle()).is_null());
     });
 }
 
