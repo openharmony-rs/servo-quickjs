@@ -177,3 +177,52 @@ fuzz target *args:
 # Run each fuzz target for `seconds` from its corpus.
 fuzz-smoke seconds="60":
     for t in clone_read eval strings; do just fuzz $t -max_total_time={{seconds}} -timeout=10 -rss_limit_mb=4096 || exit 1; done
+
+bench_dir := target + "/bench"
+# "ohos" builds the runner as a static aarch64 binary with the OpenHarmony SDK's compiler (the default
+# when OHOS_SDK_NATIVE is set, and what CI measures), "host" for this machine.
+bench_target := env_var_or_default("BENCH_TARGET", "")
+
+# Fill the benchmark corpus: the kernels, Octane at the commit of bench/corpus.lock, and the applications built from their lock file.
+bench-fetch:
+    python3 tools/bench/fetch.py --out {{bench_dir}}/corpus
+
+# Run the benchmark suite (bench/suite.toml) on the working tree and print the table; `filter` selects workloads by name.
+bench filter="": bench-fetch
+    sh bench/build.sh servo-quickjs/quickjs {{bench_dir}}/local/runner {{bench_target}}
+    python3 tools/bench/run.py --runner {{bench_dir}}/local/runner --corpus {{bench_dir}}/corpus --suite bench/suite.toml --out {{bench_dir}}/local/results.json --filter "{{filter}}" --table
+
+# Build the runner against the working tree's engine and against the engine at `base`, next to the corpus, into the input directory.
+bench-build base: bench-fetch
+    #!/usr/bin/env bash
+    set -euo pipefail
+    commit=$(git rev-parse --verify "{{base}}^{commit}")
+    mkdir -p {{bench_dir}}/base-src/$commit {{bench_dir}}/input
+    git archive $commit servo-quickjs/quickjs | tar -x -C {{bench_dir}}/base-src/$commit
+    sh bench/build.sh {{bench_dir}}/base-src/$commit/servo-quickjs/quickjs {{bench_dir}}/input/base/runner {{bench_target}}
+    sh bench/build.sh servo-quickjs/quickjs {{bench_dir}}/input/head/runner {{bench_target}}
+    mkdir -p {{bench_dir}}/input/corpus
+    cp -r {{bench_dir}}/corpus/kernels {{bench_dir}}/corpus/octane {{bench_dir}}/corpus/apps {{bench_dir}}/input/corpus/
+    echo $commit > {{bench_dir}}/input/base/commit
+
+# Run the suite with both runners of the input directory, head twice, and compare against bench/limits.toml.
+# Exit status 1: over a limit; 2: the comparison is not valid.
+bench-compare filter="":
+    #!/usr/bin/env bash
+    set -uo pipefail
+    in={{bench_dir}}/input out={{bench_dir}}/out
+    chmod +x $in/base/runner $in/head/runner
+    status=0
+    for run in base head head-repeat; do
+        python3 tools/bench/run.py --runner $in/${run%-repeat}/runner --corpus $in/corpus --suite bench/suite.toml --out $out/$run.json --filter "{{filter}}" || status=2
+    done
+    python3 tools/bench/compare.py $out/base.json $out/head.json --repeat $out/head-repeat.json --limits bench/limits.toml --out $out/report.md --summary $out/summary.md || status=$(( status > $? ? status : $? ))
+    exit $status
+
+# Compare the working tree with `base` (a commit): `bench-build`, then `bench-compare`.
+bench-ab base filter="": (bench-build base) (bench-compare filter)
+
+# Run a suite of your own, `dir`/suite.toml with paths relative to `dir`, with the working tree's runner. Nothing leaves the machine.
+bench-private dir:
+    sh bench/build.sh servo-quickjs/quickjs {{bench_dir}}/local/runner {{bench_target}}
+    python3 tools/bench/run.py --runner {{bench_dir}}/local/runner --corpus "{{dir}}" --suite "{{dir}}/suite.toml" --out {{bench_dir}}/local/private.json --table

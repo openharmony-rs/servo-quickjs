@@ -1,0 +1,26 @@
+# Limits of the benchmark comparison (tools/bench/compare.py), in percent of the base's value.
+# `workload` applies to every phase of every workload of the group, `geomean` to the geometric
+# mean of the group's totals. A phase smaller than `min_instructions` is reported but not limited.
+
+min_instructions = 20_000_000
+
+# The groups that model generated-UI pages decide.
+[groups.apps]
+workload = 0.5
+geomean = 0.2
+
+[groups.kernels]
+workload = 0.5
+geomean = 0.2
+
+# Tripwires: a regression here has to be explained, and may be accepted as a trade.
+[groups.octane]
+workload = 1.5
+geomean = 0.5
+
+[memory]
+heap_peak = 1.0
+
+# A tripwire for accidents: a commit that adds a feature adds a few kilobytes of engine code.
+[runner]
+text_size_bytes = 16384
