@@ -1,0 +1,161 @@
+name: Benchmarks
+
+# Instruction counts of the benchmark suite for the change against its base: HACKING.md, "Benchmarks".
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  QJS_TARGET_DIR: ${{ github.workspace }}/target
+
+jobs:
+  # The runner for head and for base, as static aarch64 binaries made with the OpenHarmony SDK's
+  # compiler, which runs on x86-64.
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # On a pull request HEAD is the merge commit and HEAD^1 the base branch.
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - uses: openharmony-rs/setup-ohos-sdk@v1.0.1
+        with:
+          version: "6.1"
+          components: native
+      - uses: actions/cache@v6
+        with:
+          path: target/bench/corpus
+          key: bench-corpus-${{ hashFiles('bench/corpus.lock', 'bench/apps/**', 'bench/kernels/**', 'bench/octane/**', 'tools/bench/fetch.py') }}
+      - name: Build both runners and the corpus
+        run: just bench-build HEAD^1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bench-input
+          path: target/bench/input
+          retention-days: 7
+
+  # The hosted arm64 runners have hardware counters once perf_event_paranoid is lowered.
+  measure:
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - uses: actions/download-artifact@v8
+        with:
+          name: bench-input
+          path: target/bench/input
+      - run: sudo sysctl -w kernel.perf_event_paranoid=-1
+      - name: Head against base
+        id: compare
+        run: |
+          status=0
+          just bench-compare || status=$?
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          echo "$status" > target/bench/out/status
+          cat target/bench/out/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bench-results
+          path: target/bench/out
+      # Warn-only while the limits are calibrated: make status 1 exit 1 to fail the job.
+      - name: Limits
+        env:
+          STATUS: ${{ steps.compare.outputs.status }}
+        run: |
+          case "$STATUS" in
+            0) ;;
+            1) echo "::warning::A benchmark is over its limit: see the job summary." ;;
+            *) echo "::error::The benchmark comparison is not valid: see the job summary."; exit 1 ;;
+          esac
+
+  # History in Bencher and a summary comment on the pull request. Without the key (a repository
+  # that has none, pull requests from forks) nothing is sent to Bencher, and pull requests from forks
+  # get no comment, since their token cannot write one. A failure here never fails the workflow.
+  track:
+    needs: [build, measure]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      BENCHER_API_KEY: ${{ secrets.BENCHER_API_KEY }}
+      BENCHER_PROJECT: ${{ vars.BENCHER_PROJECT || 'servo-quickjs' }}
+      BENCHER_TESTBED: aarch64-ohos
+      NUMBER: ${{ github.event.number }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: bench-results
+          path: target/bench/out
+      # An invalid comparison (status 2) is not history.
+      - name: Convert
+        id: convert
+        if: env.BENCHER_API_KEY != ''
+        run: |
+          if [ "$(cat target/bench/out/status)" != 2 ]; then
+            python3 tools/bench/bmf.py target/bench/out/base.json > base.bmf.json
+            python3 tools/bench/bmf.py target/bench/out/head.json > head.bmf.json
+            echo "valid=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: bencherdev/bencher@main
+        if: steps.convert.outputs.valid == 'true'
+      # A push to main, or a manual run on any branch: history under the branch's own name.
+      - name: Branch
+        if: steps.convert.outputs.valid == 'true' && github.event_name != 'pull_request'
+        run: |
+          mapfile -t thresholds < <(python3 tools/bench/bmf.py target/bench/out/head.json --thresholds bench/limits.toml --max-sample-size 8)
+          bencher run --project "$BENCHER_PROJECT" --branch "$GITHUB_REF_NAME" --hash "$GITHUB_SHA" --testbed "$BENCHER_TESTBED" \
+            --adapter json --file head.bmf.json "${thresholds[@]}" --thresholds-reset
+      # The base measured in this run, then the head against it, on a pair of branches for the pull request.
+      - name: Pull request
+        id: upload
+        if: steps.convert.outputs.valid == 'true' && github.event_name == 'pull_request'
+        run: |
+          mapfile -t thresholds < <(python3 tools/bench/bmf.py target/bench/out/base.json --thresholds bench/limits.toml)
+          bencher run --project "$BENCHER_PROJECT" --branch "pr-$NUMBER-base" --start-point-reset --hash "$BASE_SHA" \
+            --testbed "$BENCHER_TESTBED" --adapter json --file base.bmf.json
+          bencher run --project "$BENCHER_PROJECT" --branch "pr-$NUMBER" --start-point "pr-$NUMBER-base" --start-point-reset \
+            --hash "$HEAD_SHA" --testbed "$BENCHER_TESTBED" --adapter json --file head.bmf.json \
+            "${thresholds[@]}" --thresholds-reset
+      # One comment per pull request, replaced by each run.
+      - name: Comment
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPLOAD: ${{ steps.upload.outcome }}
+        run: |
+          marker='<!-- benchmark summary -->'
+          links="\`${HEAD_SHA::7}\` against \`${BASE_SHA::7}\` · [all workloads]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
+          if [ "$UPLOAD" = success ]; then
+            links="$links · [history](https://bencher.dev/perf/$BENCHER_PROJECT)"
+          fi
+          { echo "$marker"; cat target/bench/out/summary.md; echo; echo "$links"; } > comment.md
+          id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" --paginate \
+            --jq ".[] | select(.body | startswith(\"$marker\")) | .id" | head -n 1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@comment.md --silent
+          else
+            gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" -F body=@comment.md --silent
+          fi
