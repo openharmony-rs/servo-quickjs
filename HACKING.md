@@ -79,6 +79,19 @@ from the shim workspace when a C API signature changes. Set
 - Add focused tests for your area as `mozjs/tests/qjs_<area>.rs`, and for a QuickJS patch as `servo-quickjs/tests/<area>.rs`.
 - `qjs_intl` expects ICU 74's data, on Linux the system ICU's (Ubuntu 24.04's).
 
+## Benchmarks
+
+The suite in `bench/suite.toml` counts the instructions QuickJS executes for a fixed amount of work, so a change can be compared with its base exactly. It measures the engine alone (the five C files, built as `build.rs` builds them for production), not the shim.
+
+- Groups: `apps` (React, Vue, Babel, Ant Design and Element Plus pages on a DOM stub, built by `bench/apps/build.sh`) and `kernels` (`bench/kernels`: decode and build loops) model generated-UI pages and decide. `octane` (a subset at fixed iteration counts) is a tripwire for the interpreter loop, the collector and the regexp engine.
+- `just bench [filter]` runs it on the working tree and prints the table: instructions per phase (compile, run, read of written bytecode) and the peak heap. `just bench-ab <commit> [filter]` compares the working tree with a commit and applies `bench/limits.toml`. The first run fetches Octane and installs the applications' libraries with npm, into `QJS_TARGET_DIR`.
+- Counts come from the hardware counter (`perf_event_open`), which needs `kernel.perf_event_paranoid` at 2 or lower. Without one, the table shows CPU time and `bench-ab` refuses to judge.
+- Counts depend on the instruction set and on the compiler. CI (`bench.yml`) builds the runner as a static aarch64 binary with the OpenHarmony SDK's compiler and counts on an arm64 runner with address randomisation off, where two runs agree within about a hundred instructions; `BENCH_TARGET=ohos` with `OHOS_SDK_NATIVE` set builds the same binary. On x86-64 the same change can show a difference of the opposite sign, and with address randomisation on counts vary by up to 0.2%: take a local result as a hint and CI's as the measurement.
+- When the job reports a workload over its limit, look at the phase: a change in `compile` or `read` points at the parser or the bytecode reader, one in `run` at the interpreter or the runtime. An instruction count can raise a flag but not clear a change alone: if the trade is intended, say so in the pull request with what it buys. The job warns and does not fail while the limits are calibrated.
+- A workload runs once in a fresh process and must be deterministic: no clock, no unseeded randomness (the runner gives `performance.now`, `Date.now` and `Math.random` fixed sequences), a result that `__check()` returns and `expect` pins. Aim for 0.3 to 3 G instructions. A new kernel goes into `bench/kernels`, a new application into `bench/apps`; third-party code is fetched at a commit of `bench/corpus.lock` or installed from the lock file, never committed.
+- `just bench-private <dir>` runs a suite of your own from a directory outside the repository.
+- With the repository secret `BENCHER_API_KEY`, the `track` job sends each run to the Bencher project `servo-quickjs` (or the one the repository variable `BENCHER_PROJECT` names): a push to `main` as history (a manual run goes to a branch named after the one it ran on), and the base and head of a pull request as a pair of branches. Its thresholds there are generated from `bench/limits.toml` (per-workload instructions by group, peak heap, engine text), so the boundaries in its plots are the ones of the comparison; the group means exist only in the comparison. A pull request from a branch of the repository also gets one comment with the summary (group means, largest changes, peak heap, engine text), replaced by each run; the job summary has the table of all workloads.
+
 ## Commits
 
 - Sign off every commit as its author (`git commit -s`, [Developer Certificate of Origin](https://developercertificate.org/)). A co-author (`Co-authored-by:`) signs off too; an AI agent is no co-author.
