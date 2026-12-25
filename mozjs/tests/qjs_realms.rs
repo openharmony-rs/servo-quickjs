@@ -445,6 +445,69 @@ fn entered_realm_is_kept() {
     });
 }
 
+/// As in SpiderMonkey, `LeaveRealm` makes the old realm current again also after the leaves of
+/// realms entered since were skipped, as a panic unwinding past an `EnterRealm`/`LeaveRealm` pair
+/// does, and the realms left entered are released.
+#[test]
+fn leave_realm_after_skipped_leaves() {
+    with_runtime(|cx| unsafe {
+        let raw = cx.raw_cx();
+        let baseline = realm_count();
+        let current = || GetCurrentRealmOrNull(raw);
+
+        // Back to no realm.
+        let [a, b, c] = [(); 3].map(|_| new_global(cx, ptr::null_mut()));
+        let [ra, rb, rc] = [a, b, c].map(|g| GetObjectRealmOrNull(g));
+        assert!(EnterRealm(raw, a).is_null());
+        assert_eq!(current(), ra);
+        assert_eq!(EnterRealm(raw, b), ra);
+        assert_eq!(current(), rb);
+        assert_eq!(EnterRealm(raw, c), rb);
+        assert_eq!(current(), rc);
+        LeaveRealm(raw, ptr::null_mut());
+        assert!(current().is_null());
+        collect(cx);
+        assert_eq!(count(&FINALIZED), 3);
+        assert_eq!(realm_count(), baseline);
+
+        // Back to a realm, past a newer entry of it on top.
+        let [a, b, c] = [(); 3].map(|_| new_global(cx, ptr::null_mut()));
+        let [ra, rb, rc] = [a, b, c].map(|g| GetObjectRealmOrNull(g));
+        assert!(EnterRealm(raw, a).is_null());
+        assert_eq!(EnterRealm(raw, b), ra);
+        assert_eq!(EnterRealm(raw, c), rb);
+        assert_eq!(EnterRealm(raw, a), rc);
+        assert_eq!(current(), ra);
+        LeaveRealm(raw, ra);
+        assert_eq!(current(), ra);
+        assert_eq!(EnterRealm(raw, b), ra);
+        LeaveRealm(raw, ra);
+        assert_eq!(current(), ra);
+        LeaveRealm(raw, ptr::null_mut());
+        assert!(current().is_null());
+        collect(cx);
+        assert_eq!(count(&FINALIZED), 6);
+        assert_eq!(realm_count(), baseline);
+
+        // Back to a realm with a newer entry below the top: the leave stops there, in the right
+        // realm, and the outer leave releases the rest.
+        let [a, b, c] = [(); 3].map(|_| new_global(cx, ptr::null_mut()));
+        let [ra, rb, rc] = [a, b, c].map(|g| GetObjectRealmOrNull(g));
+        assert!(EnterRealm(raw, a).is_null());
+        assert_eq!(EnterRealm(raw, b), ra);
+        assert_eq!(EnterRealm(raw, a), rb);
+        assert_eq!(EnterRealm(raw, c), ra);
+        assert_eq!(current(), rc);
+        LeaveRealm(raw, ra);
+        assert_eq!(current(), ra);
+        LeaveRealm(raw, ptr::null_mut());
+        assert!(current().is_null());
+        collect(cx);
+        assert_eq!(count(&FINALIZED), 9);
+        assert_eq!(realm_count(), baseline);
+    });
+}
+
 #[test]
 fn realms_iterate_while_collecting() {
     unsafe extern "C" fn collect_and_count(
