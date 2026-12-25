@@ -94,11 +94,13 @@ pub(crate) unsafe fn NonIncrementalGC(
     reason: root::JS::GCReason,
 ) {
     let _ = (options, reason);
-    q::JS_RunGC(Cx::from_raw(cx).rt);
+    super::runtime::full_gc(Cx::from_raw(cx).rt);
 }
 
+/// Collects nothing, but frees the code that stencils of other threads left to this runtime, as a
+/// collection would (`tidy_stencils`).
 pub(crate) unsafe fn JS_MaybeGC(cx: *mut root::JSContext) {
-    let _ = cx;
+    super::stencil::tidy_stencils(Cx::from_raw(cx).rt);
 }
 
 pub(crate) unsafe fn PrepareForFullGC(cx: *mut root::JSContext) {
@@ -116,7 +118,7 @@ pub(crate) unsafe fn StartIncrementalGC(
     budget: *const root::JS::SliceBudget,
 ) {
     let _ = (options, reason, budget);
-    q::JS_RunGC(Cx::from_raw(cx).rt);
+    super::runtime::full_gc(Cx::from_raw(cx).rt);
 }
 
 pub(crate) unsafe fn IncrementalGCSlice(
@@ -284,7 +286,7 @@ pub(crate) unsafe fn JS_SetDestroyZoneCallback(
 
 pub(crate) unsafe fn SetLowMemoryState(cx: *mut root::JSContext, newState: bool) {
     if newState {
-        q::JS_RunGC(Cx::from_raw(cx).rt);
+        super::runtime::full_gc(Cx::from_raw(cx).rt);
     }
 }
 

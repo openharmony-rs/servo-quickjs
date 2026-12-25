@@ -836,6 +836,9 @@ typedef struct JSScriptOrModule {
     JSValue private_value; /* host-defined value of a script */
     BOOL muted_errors; /* JS_EVAL_FLAG_MUTED_ERRORS */
     void *host_data; /* Servo: the embedder's data, freed with the record (Q59) */
+    /* Servo: the top-level code of the script the record was made for, not counted;
+       NULL for modules and once that code is freed (Q93) */
+    struct JSFunctionBytecode *script;
 } JSScriptOrModule;
 
 /* Servo: the text of a script, or of eval or Function code, which the source
@@ -39648,6 +39651,8 @@ static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
     }
     if (b->realm)
         JS_FreeContext(b->realm);
+    if (b->script_or_module && b->script_or_module->script == b)
+        b->script_or_module->script = NULL; /* Servo (Q93) */
     js_free_script_or_module(rt, b->script_or_module);
 
     JS_FreeAtomRT(rt, b->func_name);
@@ -40660,6 +40665,12 @@ static JSValue js_eval_internal1(JSContext *ctx, JSParseState *s, JSValueConst t
     s->script_source = NULL;
     if (JS_IsException(fun_obj))
         goto fail1;
+    /* Servo: the record of a script knows its top-level code (Q93) */
+    if (!m && eval_type == JS_EVAL_TYPE_GLOBAL) {
+        JSFunctionBytecode *b1 = JS_VALUE_GET_PTR(fun_obj);
+        if (b1->script_or_module)
+            b1->script_or_module->script = b1;
+    }
 #ifdef CONFIG_DEBUGGER
     /* Servo: the display URL of the code (Q48) */
     if (s->source_url) {
@@ -43218,9 +43229,13 @@ JSValue JS_ReadScript(JSContext *ctx, const uint8_t *buf, size_t buf_len, int ev
         return JS_ThrowTypeError(ctx, "not a script");
     }
     /* Servo: a script's code is top-level code, as JS_Eval() compiles it; the flag (Q47) is not
-       in the bytecode */
-    if (!JS_IsException(obj))
-        ((JSFunctionBytecode *)JS_VALUE_GET_PTR(obj))->is_toplevel = TRUE;
+       in the bytecode. Its record knows it (Q93). */
+    if (!JS_IsException(obj)) {
+        JSFunctionBytecode *b = JS_VALUE_GET_PTR(obj);
+        b->is_toplevel = TRUE;
+        if (b->script_or_module)
+            b->script_or_module->script = b;
+    }
     return obj;
 }
 
@@ -66337,6 +66352,7 @@ static JSScriptOrModule *js_new_script_or_module(JSContext *ctx, JSModuleDef *m)
     sm->private_value = JS_UNDEFINED;
     sm->muted_errors = FALSE;
     sm->host_data = NULL;
+    sm->script = NULL;
     return sm;
 }
 
@@ -66447,6 +66463,20 @@ void *JS_GetScriptHostData(JSValueConst script)
     JSScriptOrModule *sm = js_script_or_module_record(script);
 
     return sm ? sm->host_data : NULL;
+}
+
+/* Servo: the code the record of 'script' was made for (Q93) */
+JSValue JS_GetScriptRecordCode(JSValueConst script)
+{
+    JSScriptOrModule *sm = js_script_or_module_record(script);
+
+    if (!sm)
+        return JS_UNDEFINED;
+    if (sm->module)
+        return JS_MKPTR(JS_TAG_MODULE, sm->module);
+    if (sm->script)
+        return JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, sm->script);
+    return JS_UNDEFINED;
 }
 
 /* Servo: scripts as the host's referrers */

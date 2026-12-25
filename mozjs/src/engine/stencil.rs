@@ -11,11 +11,39 @@
 //! compiling fails, the frontend context keeps the source, and
 //! `ConvertFrontendErrorsToRuntimeErrors` compiles it again in the caller's runtime, which throws
 //! the error a compilation there would have thrown.
+//!
+//! A classic script compiled with a context is compiled in that context's runtime and realm
+//! instead, without a debugger: the stencil keeps the code, which the first instantiation there
+//! uses as it is while the stencil still has it, and writes the bytecode from it, if it has none,
+//! when it is encoded with a context of that runtime or instantiated again. When a script starts
+//! to collect delazifications into the stencil, whose record keeps the stencil, the stencil gives
+//! the code up, as the code keeps its realm: if the script is that code, the bytecode is written
+//! from it when the collection ends, if the stencil has none and the code is still there, which an
+//! encoding usually follows, so that it can be encoded on any thread; any other code of the
+//! runtime's it writes the bytecode from first. Such "live" code is the runtime's, so the stencil
+//! also gives it up when the runtime is destroyed. Without it, the bytecode is compiled again from
+//! the source in a runtime of its own, as for an encoding or another instantiation while the
+//! stencil's own script collects, and for an encoding with a frontend context or a null context
+//! that finds no bytecode, also on the runtime's thread.
+//!
+//! Once the stencil has its bytecode, however it got it, it gives the code up (`Stencil::settle`),
+//! whether an instantiation took it or not: a first instantiation in the realm then reads the
+//! bytecode as any other. On another thread it leaves the code to the runtime's, as it leaves the
+//! code of a stencil released there, and as an instantiation for a debugger or a collection in
+//! another runtime leaves it (`Stencil::hand_over`): that thread frees it when it next drains its
+//! whole autorelease pool, which Servo does after each task, runs a full GC through the JSAPI, or
+//! compiles to a stencil with a context (`tidy_stencils`); a runtime destroyed first frees it
+//! without writing the bytecode (`detach_live_stencils`). The bytecode is written on the
+//! embedder's behalf, by encodings, instantiations and collections, which run no script and leave
+//! a pending exception as they found it (`write_quietly`): with an exception pending, or when the
+//! write fails, the bytecode is compiled again from the source instead. Compiled with a context,
+//! code has the caller's native stack limit, as with a direct compilation, not that of a runtime
+//! of its own.
 
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::ptr;
 use std::sync::atomic::{fence, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use servo_quickjs as q;
 
@@ -32,15 +60,384 @@ pub(crate) enum StencilKind {
     Module,
 }
 
-/// What a `JS::Stencil*` points to. Immutable apart from its count, so any thread can hold it.
+/// What a `JS::Stencil*` points to. Any thread can hold it; its live code is only touched on its
+/// runtime's thread.
 struct Stencil {
     refs: AtomicUsize,
-    bytecode: Box<[u8]>,
+    /// The bytecode, without the script's text; for live code written when first needed.
+    bytecode: OnceLock<Box<[u8]>>,
+    /// The code of a script compiled in the runtime and realm that use it.
+    live: Mutex<Option<LiveCode>>,
     kind: StencilKind,
     muted_errors: bool,
     /// The script's text, which the bytecode's functions refer to for `toString` (patch Q81) and
     /// debuggers are told about. A stencil decoded without it gets functions without source.
     source: Option<ScriptSource>,
+}
+
+struct LiveCode {
+    rt: *mut q::JSRuntime,
+    /// The realm the code was compiled in, which the code keeps alive.
+    realm: *mut q::JSContext,
+    /// A counted `JS_TAG_FUNCTION_BYTECODE`.
+    code: q::JSValue,
+    /// Whether an instantiation was given the code; later ones read the bytecode.
+    instantiated: bool,
+    /// Whether the runtime's thread has the stencil in `SETTLE`, with a reference, to give the code
+    /// up: one entry at most.
+    handed_over: bool,
+}
+
+/// The stencils with live code, as (runtime, stencil) addresses, so that destroying a runtime frees
+/// their code first. A stencil leaves it, under its lock, before its code goes or it is freed.
+static LIVE: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+/// Stencils with live code released on another thread than their runtime's, as (runtime, stencil)
+/// addresses, which that thread frees (`tidy_stencils`). Only pushed while `LIVE` is locked.
+static ORPHANS: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+/// Stencils whose live code another thread or runtime handed to the thread of the code's runtime
+/// (`Stencil::hand_over`), as (runtime, stencil) addresses, each with a reference: that thread
+/// gives the code up (`tidy_stencils`). Only pushed while `LIVE` is locked.
+static SETTLE: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+/// The entries of `ORPHANS` and `SETTLE`, so that `tidy_stencils` only loads it when there are
+/// none.
+static PENDING: AtomicUsize = AtomicUsize::new(0);
+
+impl Stencil {
+    fn new(
+        bytecode: Option<Box<[u8]>>,
+        kind: StencilKind,
+        muted_errors: bool,
+        source: Option<ScriptSource>,
+    ) -> Stencil {
+        Stencil {
+            refs: AtomicUsize::new(1),
+            bytecode: bytecode.map_or_else(OnceLock::new, OnceLock::from),
+            live: Mutex::new(None),
+            kind,
+            muted_errors,
+            source,
+        }
+    }
+
+    fn lock_live(&self) -> std::sync::MutexGuard<'_, Option<LiveCode>> {
+        self.live.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The live code, counted, for the first instantiation in the realm it was compiled in.
+    ///
+    /// # Safety
+    /// `cx` is the calling thread's runtime.
+    unsafe fn take_live_code(&self, cx: &Cx) -> Option<q::JSValue> {
+        let mut live = self.lock_live();
+        let l = live
+            .as_mut()
+            .filter(|l| l.rt == cx.rt && l.realm == cx.qctx() && !l.instantiated)?;
+        l.instantiated = true;
+        Some(q::JS_DupValueRT(l.rt, l.code))
+    }
+
+    /// Frees the live code unless `keep` says otherwise. Returns whether it did.
+    ///
+    /// # Safety
+    /// On the thread of the live code's runtime, if `keep` returns false.
+    unsafe fn drop_live_code_unless(&self, keep: impl FnOnce(&LiveCode) -> bool) -> bool {
+        let dropped = {
+            let mut registry = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+            let mut live = self.lock_live();
+            if live.as_ref().is_none_or(keep) {
+                return false;
+            }
+            registry.retain(|&(_, s)| s != self as *const Stencil as usize);
+            live.take()
+        };
+        if let Some(l) = dropped {
+            free_live(l);
+        }
+        true
+    }
+
+    /// Gives up the live code once the stencil has its bytecode, however it got it: the code is
+    /// only kept to write the bytecode from, and an instantiation in its realm that did not take it
+    /// yet reads the bytecode instead. On the code's runtime's thread (`here`, the calling thread's
+    /// runtime, or null) at once, elsewhere through `hand_over`.
+    ///
+    /// # Safety
+    /// `here` is the calling thread's runtime or null, and the stencil is used through a
+    /// reference the caller holds.
+    unsafe fn settle(&self, here: *mut q::JSRuntime) {
+        if self.bytecode.get().is_some() && self.hand_over(here) {
+            self.drop_live_code_unless(|l| l.rt != here);
+        }
+    }
+
+    /// Hands live code of another runtime than `here` to the thread of that runtime, with a
+    /// reference to the stencil, one at most, which that thread gives the code up with at its next
+    /// tidy point, after it wrote the bytecode from the code if the stencil has none
+    /// (`tidy_stencils`); a runtime destroyed first frees the code, and an encoding then compiles
+    /// the source again. Returns whether the stencil has live code of `here`.
+    ///
+    /// # Safety
+    /// The stencil is used through a reference the caller holds.
+    unsafe fn hand_over(&self, here: *mut q::JSRuntime) -> bool {
+        let _registry = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut live = self.lock_live();
+        let Some(l) = live.as_mut() else {
+            return false;
+        };
+        if l.rt == here {
+            return true;
+        }
+        if !l.handed_over {
+            l.handed_over = true;
+            let stencil = self as *const Stencil;
+            StencilAddRef(stencil as *mut root::JS::Stencil);
+            PENDING.fetch_add(1, Ordering::Release);
+            SETTLE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((l.rt as usize, stencil as usize));
+        }
+        false
+    }
+
+    /// Whether the live code is `code`.
+    fn has_live_code(&self, code: q::JSValue) -> bool {
+        self.lock_live()
+            .as_ref()
+            .is_some_and(|l| l.code.ptr() == code.ptr())
+    }
+
+    /// Gives up the live code when a script of `cx`'s runtime starts to collect delazifications:
+    /// the collection's record keeps the stencil, so the stencil must not keep code that keeps the
+    /// record's realm alive, nor, through code of another runtime (`hand_over`), a realm whose
+    /// script can collect into a stencil with code of this one in turn. If the live code is what
+    /// the record was made for (`own`, patch Q93), the bytecode is written from it when the
+    /// collection ends; other code, which an instantiation for a debugger or in another runtime did
+    /// not take, it is written from first, if that works (`write_quietly`). Freeing that code can
+    /// run a release hook of the embedder's, which can end the collection.
+    ///
+    /// # Safety
+    /// `cx` is the calling thread's runtime. With `own`, the live code is the code that the record
+    /// of a script or module of it was made for; the caller keeps that script or module alive, and
+    /// with it the record, but not necessarily that code (the script can be a function of it),
+    /// which the drop can then free.
+    unsafe fn give_up_live_code(&self, cx: &Cx, own: bool) {
+        if own {
+            self.drop_live_code_unless(|_| false);
+            return;
+        }
+        self.write_live_code(cx);
+        if self.hand_over(cx.rt) {
+            self.drop_live_code_unless(|l| l.rt != cx.rt);
+        }
+    }
+
+    /// Writes the bytecode from `code`, given up when its collection started, which ends: an
+    /// encoding usually follows, which can then be made on any thread. If the write does not work
+    /// (`write_quietly`), the encoding compiles the source again.
+    ///
+    /// # Safety
+    /// `code` is a live script of the calling thread's runtime.
+    unsafe fn write_given_up_code(&self, code: q::JSValue) {
+        let Some(cx) = super::try_current() else {
+            return;
+        };
+        if self.bytecode.get().is_some() || self.lock_live().is_some() {
+            return;
+        }
+        if let Some(bytecode) = write_quietly(cx, code) {
+            let _ = self.bytecode.set(bytecode);
+        }
+    }
+
+    /// Writes the bytecode from the live code of `cx`'s runtime, if the stencil has the one but
+    /// not the other and the write works (`write_quietly`).
+    ///
+    /// # Safety
+    /// `cx` is the calling thread's runtime.
+    unsafe fn write_live_code(&self, cx: &Cx) {
+        if self.bytecode.get().is_some() {
+            return;
+        }
+        let code = {
+            let live = self.lock_live();
+            match live.as_ref().filter(|l| l.rt == cx.rt) {
+                Some(l) => q::JS_DupValueRT(l.rt, l.code),
+                None => return,
+            }
+        };
+        let written = write_quietly(cx, code);
+        q::JS_FreeValueRT(cx.rt, code);
+        if let Some(written) = written {
+            let _ = self.bytecode.set(written);
+        }
+    }
+
+    /// The bytecode: written from the live code on its runtime's thread (`cx`), or else compiled
+    /// again from the source in a runtime of its own, within the native stack limit of `cx` or,
+    /// without a runtime, within `stack_quota` of the thread's stack (a frontend context's,
+    /// `StackLimit::ThreadQuota`). Live code that an instantiation took is then given up
+    /// (`settle`).
+    ///
+    /// # Safety
+    /// `cx` is the calling thread's runtime, if any.
+    unsafe fn bytecode(
+        &self,
+        cx: Option<&Cx>,
+        stack_quota: usize,
+    ) -> Result<&[u8], (root::JSExnType, String)> {
+        if let Some(cx) = cx {
+            self.write_live_code(cx);
+        }
+        let bytecode = match self.bytecode.get() {
+            Some(bytecode) => bytecode,
+            None => {
+                let source = self.source.as_ref().ok_or((
+                    root::JSExnType::JSEXN_INTERNALERR,
+                    "stencil without bytecode or source".to_owned(),
+                ))?;
+                let stack = cx.map_or(StackLimit::ThreadQuota(stack_quota), |cx| {
+                    StackLimit::Within(cx.rt)
+                });
+                let compiled = compile(stack, &source.url, &source.buffer, self.kind)?;
+                self.bytecode.get_or_init(|| compiled)
+            }
+        };
+        self.settle(cx.map_or(ptr::null_mut(), |cx| cx.rt));
+        Ok(bytecode)
+    }
+}
+
+/// # Safety
+/// On the thread of `live`'s runtime.
+unsafe fn free_live(live: LiveCode) {
+    debug_assert!(
+        super::try_current().is_some_and(|cx| cx.rt == live.rt),
+        "live code freed off its runtime's thread"
+    );
+    q::JS_FreeValueRT(live.rt, live.code);
+}
+
+/// Frees the live code of the stencils of the runtime `rt` and the stencils it orphaned, and
+/// releases those handed to it, before it is destroyed. No bytecode is written from that code: an
+/// encoding compiles the source again.
+///
+/// # Safety
+/// On `rt`'s thread, while `rt` is alive.
+pub(crate) unsafe fn detach_live_stencils(rt: *mut q::JSRuntime) {
+    let mut detached = Vec::new();
+    let (orphans, settled) = {
+        let mut registry = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+        registry.retain(|&(r, s)| {
+            if r != rt as usize {
+                return true;
+            }
+            detached.extend((*(s as *const Stencil)).lock_live().take());
+            false
+        });
+        (take_for(&ORPHANS, rt), take_for(&SETTLE, rt))
+    };
+    for live in detached {
+        free_live(live);
+    }
+    free_orphan_stencils(orphans);
+    for stencil in settled {
+        StencilRelease(stencil as *mut root::JS::Stencil);
+    }
+}
+
+/// Takes the stencils of `rt` out of `list` (`ORPHANS` or `SETTLE`).
+fn take_for(list: &Mutex<Vec<(usize, usize)>>, rt: *mut q::JSRuntime) -> Vec<*mut Stencil> {
+    let mut list = list.lock().unwrap_or_else(|e| e.into_inner());
+    let mut taken = Vec::new();
+    list.retain(|&(r, s)| {
+        if r != rt as usize {
+            return true;
+        }
+        taken.push(s as *mut Stencil);
+        false
+    });
+    PENDING.fetch_sub(taken.len(), Ordering::Relaxed);
+    taken
+}
+
+/// # Safety
+/// On the thread of the runtime the stencils were orphaned to (`take_for`), while it is alive.
+unsafe fn free_orphan_stencils(orphans: Vec<*mut Stencil>) {
+    for stencil in orphans {
+        if let Some(live) = (*stencil).lock_live().take() {
+            free_live(live);
+        }
+        drop(Box::from_raw(stencil));
+    }
+}
+
+/// Frees the stencils of `rt` that other threads released, and gives up the live code that other
+/// threads or runtimes handed to it (`Stencil::hand_over`), after writing the bytecode from it if
+/// the stencil has none and the write works. Called where `rt`'s thread always comes by: when the
+/// whole autorelease pool is drained, which Servo does after each task, at every full GC through
+/// the JSAPI (`runtime::full_gc`) and `JS_MaybeGC`, and at each compilation to a stencil with a
+/// context; destroying `rt` frees what is left without the write (`detach_live_stencils`). Costs
+/// one atomic load when no thread left anything.
+///
+/// # Safety
+/// On `rt`'s thread, while `rt` is alive, outside a GC.
+pub(crate) unsafe fn tidy_stencils(rt: *mut q::JSRuntime) {
+    if PENDING.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let (orphans, settled) = {
+        let _registry = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+        (take_for(&ORPHANS, rt), take_for(&SETTLE, rt))
+    };
+    free_orphan_stencils(orphans);
+    for stencil in settled {
+        if let Some(cx) = super::try_current() {
+            (*stencil).write_live_code(cx);
+        }
+        (*stencil).drop_live_code_unless(|l| l.rt != rt);
+        StencilRelease(stencil as *mut root::JS::Stencil);
+    }
+}
+
+/// The references to `stencil` that wait in `SETTLE`, at most one, for tests.
+pub(crate) fn stencil_hand_overs(stencil: *mut root::JS::Stencil) -> usize {
+    SETTLE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|&&(_, s)| s == stencil as usize)
+        .count()
+}
+
+/// Frees the live code of a stencil whose last reference goes. Returns false if it was released on
+/// another thread than its runtime's, which now frees it.
+///
+/// # Safety
+/// `stencil` is alive and no reference to it is left.
+unsafe fn release_live(stencil: *mut Stencil) -> bool {
+    let mut registry = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut live = (*stencil).lock_live();
+    let Some(rt) = live.as_ref().map(|l| l.rt) else {
+        return true;
+    };
+    registry.retain(|&(_, s)| s != stencil as usize);
+    if super::try_current().is_some_and(|cx| cx.rt == rt) {
+        let taken = live.take();
+        drop(live);
+        drop(registry);
+        if let Some(taken) = taken {
+            free_live(taken);
+        }
+        true
+    } else {
+        PENDING.fetch_add(1, Ordering::Release);
+        ORPHANS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((rt as usize, stencil as usize));
+        false
+    }
 }
 
 #[cfg_attr(not(qjs_debugger), allow(dead_code))]
@@ -80,6 +477,10 @@ impl ScriptSource {
 /// goes away with the script if no Finish or Abort ends the collection first.
 struct Delazifications {
     stencil: *mut root::JS::Stencil,
+    /// Whether the code the record was made for (patch Q93) is the code the stencil was compiled
+    /// to, which the stencil gave up for the collection and writes its bytecode from when it ends,
+    /// whatever function or handle of the record starts or ends it.
+    own_code: bool,
 }
 
 /// What a `JS::FrontendContext*` points to.
@@ -87,7 +488,9 @@ struct Delazifications {
 struct FrontendContext {
     /// The stack a compilation may use, from `SetNativeStackQuota`, measured from the base of the
     /// calling thread's stack as SpiderMonkey measures it (from where the compilation starts where
-    /// the base is unknown); QuickJS's default if 0.
+    /// the base is unknown). If 0, QuickJS's default, 1 MiB from where the compilation starts, but
+    /// no more than nine tenths of the thread's stack where the shim knows it; where it does not
+    /// (see `thread_stack`), a thread with less stack than that needs a quota.
     stack_quota: usize,
     /// The script that failed to compile last.
     failed: Option<FailedCompilation>,
@@ -189,21 +592,18 @@ unsafe fn compile_utf8_to_stencil(
     let options = self::options(options);
     let source = source_buffer(options.base.lineno, units, len);
     fc.failed = None;
-    match compile(fc.stack_quota, options, &source, kind) {
-        Ok(bytecode) => Box::into_raw(Box::new(Stencil {
-            refs: AtomicUsize::new(1),
-            bytecode,
+    match compile(
+        StackLimit::ThreadQuota(fc.stack_quota),
+        &options.filename,
+        &source,
+        kind,
+    ) {
+        Ok(bytecode) => Box::into_raw(Box::new(Stencil::new(
+            Some(bytecode),
             kind,
-            muted_errors: options.base._base.mutedErrors_,
-            source: Some(ScriptSource {
-                url: options.filename.clone(),
-                lineno: options.base.lineno,
-                buffer: source.into_boxed_slice(),
-                // Introduction types are static strings.
-                introduction_type: (!options.base._base.introductionType.is_null())
-                    .then(|| CStr::from_ptr(options.base._base.introductionType)),
-            }),
-        })) as *mut root::JS::Stencil,
+            options.base._base.mutedErrors_,
+            Some(script_source(options, source)),
+        ))) as *mut root::JS::Stencil,
         Err(error) => {
             fc.failed = Some(FailedCompilation {
                 source,
@@ -212,6 +612,19 @@ unsafe fn compile_utf8_to_stencil(
             });
             ptr::null_mut()
         }
+    }
+}
+
+/// # Safety
+/// `options`' introduction type, if any, is a static string, as SpiderMonkey's are.
+unsafe fn script_source(options: &CompileOptions, buffer: Vec<u8>) -> ScriptSource {
+    ScriptSource {
+        url: options.filename.clone(),
+        lineno: options.base.lineno,
+        buffer: buffer.into_boxed_slice(),
+        // Introduction types are static strings.
+        introduction_type: (!options.base._base.introductionType.is_null())
+            .then(|| CStr::from_ptr(options.base._base.introductionType)),
     }
 }
 
@@ -297,10 +710,15 @@ pub(crate) unsafe fn CompileModuleScriptToStencil3(
     }
 }
 
-/// Compilation with a context. The source is compiled in a runtime of its own, as with a frontend
-/// context, and a failure is thrown in `cx` at once, as the caller has no later step at which to
-/// convert the errors of a frontend context: `ConvertFrontendErrorsToRuntimeErrors` compiles the
-/// source again in `cx`, which throws the same error at the same position.
+/// Compilation with a context. A classic script is compiled in `cx`'s runtime and realm unless a
+/// debugger is active (`compile_live`). Anything else is compiled in a runtime of its own, as with
+/// a frontend context without a quota (`FrontendContext::stack_quota`), not within `cx`'s quota,
+/// and a failure is thrown in `cx` at once, as the caller has no later step at which to convert
+/// the errors of a frontend context: `ConvertFrontendErrorsToRuntimeErrors` compiles the source
+/// again in `cx`, which throws the same error at the same position.
+///
+/// # Safety
+/// `cx` is the calling thread's context, `options` valid, and `units` points to `len` bytes.
 unsafe fn compile_with_context(
     cx: *mut root::JSContext,
     options: *const root::JS::ReadOnlyCompileOptions,
@@ -308,6 +726,12 @@ unsafe fn compile_with_context(
     len: usize,
     kind: StencilKind,
 ) -> root::already_AddRefed<root::JS::Stencil> {
+    if let Some(stencil) = compile_live(cx, options, units, len, kind) {
+        return root::already_AddRefed {
+            _phantom_0: std::marker::PhantomData,
+            mRawPtr: stencil,
+        };
+    }
     let fc = NewFrontendContext();
     let stencil = compile_utf8_to_stencil(fc, options, units, len, kind);
     if stencil.is_null() {
@@ -322,6 +746,9 @@ unsafe fn compile_with_context(
 
 /// UTF-16 source becomes UTF-8 for QuickJS, as `Evaluate` and `CompileModule` already do. A
 /// failure is thrown in `cx`, like `compile_with_context`.
+///
+/// # Safety
+/// `cx` is the calling thread's context, and `options` and `srcBuf` are valid.
 unsafe fn compile_utf16_with_context(
     cx: *mut root::JSContext,
     options: *const root::JS::ReadOnlyCompileOptions,
@@ -329,20 +756,73 @@ unsafe fn compile_utf16_with_context(
     kind: StencilKind,
 ) -> root::already_AddRefed<root::JS::Stencil> {
     let text = super::eval::utf16_source(srcBuf);
-    let fc = NewFrontendContext();
-    let stencil = compile_utf8_to_stencil(fc, options, text.as_ptr(), text.len(), kind);
-    if stencil.is_null() {
-        ConvertFrontendErrorsToRuntimeErrors(cx, fc, options);
-    }
-    DestroyFrontendContext(fc);
-    root::already_AddRefed {
-        _phantom_0: std::marker::PhantomData,
-        mRawPtr: stencil,
-    }
+    compile_with_context(cx, options, text.as_ptr(), text.len(), kind)
 }
 
-/// The highest address of the calling thread's stack, where it starts, if known.
-fn thread_stack_base() -> Option<usize> {
+/// Compiles a classic script in `cx`'s current realm, for a stencil that keeps the code; a null
+/// stencil with the error pending if compiling fails. `None` for modules, outside a realm, while a
+/// debugger is active, whose instantiations compile the script again, and while an exception is
+/// pending, which QuickJS's parser can replace with an error it throws while it looks ahead.
+///
+/// # Safety
+/// As `compile_with_context`.
+unsafe fn compile_live(
+    cx: *mut root::JSContext,
+    options: *const root::JS::ReadOnlyCompileOptions,
+    units: *const u8,
+    len: usize,
+    kind: StencilKind,
+) -> Option<*mut root::JS::Stencil> {
+    let cx = Cx::from_raw(cx);
+    tidy_stencils(cx.rt);
+    if kind != StencilKind::GlobalScript
+        || cx.current_realm().is_null()
+        || cx.debugger.is_active()
+        || q::JS_HasException(cx.qctx()) != 0
+    {
+        return None;
+    }
+    let options = self::options(options);
+    let source = source_buffer(options.base.lineno, units, len);
+    let code = eval(cx, options, &source, compile_flags(kind));
+    if q::JS_IsException(code) != 0 {
+        return Some(ptr::null_mut());
+    }
+    let stencil = Box::into_raw(Box::new(Stencil::new(
+        None,
+        kind,
+        options.base._base.mutedErrors_,
+        Some(script_source(options, source)),
+    )));
+    *(*stencil).lock_live() = Some(LiveCode {
+        rt: cx.rt,
+        realm: cx.qctx(),
+        code,
+        instantiated: false,
+        handed_over: false,
+    });
+    LIVE.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((cx.rt as usize, stencil as usize));
+    Some(stencil as *mut root::JS::Stencil)
+}
+
+/// The native stack that a compilation in a runtime of its own may use.
+#[derive(Clone, Copy)]
+enum StackLimit {
+    /// A frontend context's quota, measured from the base of the calling thread's stack as
+    /// SpiderMonkey measures it (from where the compilation starts where the base is unknown);
+    /// if 0, QuickJS's default, but no more than `ThreadStackQuotaForSize` of the thread's stack
+    /// where the stack is known.
+    ThreadQuota(usize),
+    /// The limit of this runtime of the calling thread, so what is left of its stack, but as for
+    /// `ThreadQuota(0)` no more than `ThreadStackQuotaForSize` of the thread's stack where it is
+    /// known: a runtime without a quota has QuickJS's default, which is not bound by the stack.
+    Within(*mut q::JSRuntime),
+}
+
+/// The highest address of the calling thread's stack, where it starts, and its size, if known.
+fn thread_stack() -> Option<(usize, usize)> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     unsafe {
         let mut attr: libc::pthread_attr_t = std::mem::zeroed();
@@ -352,24 +832,54 @@ fn thread_stack_base() -> Option<usize> {
         let (mut low, mut size) = (ptr::null_mut(), 0);
         let found = libc::pthread_attr_getstack(&attr, &mut low, &mut size) == 0;
         libc::pthread_attr_destroy(&mut attr);
-        found.then(|| low as usize + size)
+        found.then(|| (low as usize + size, size))
     }
     #[cfg(target_vendor = "apple")]
     unsafe {
-        Some(libc::pthread_get_stackaddr_np(libc::pthread_self()) as usize)
+        let thread = libc::pthread_self();
+        Some((
+            libc::pthread_get_stackaddr_np(thread) as usize,
+            libc::pthread_get_stacksize_np(thread),
+        ))
     }
     #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
     None
 }
 
-/// Compiles `source` in a runtime of its own, on the calling thread, to the bytecode of a global
-/// script or module, or to the type and message of the error compiling threw.
+/// Gives `rt`, a runtime of the calling thread, the native stack limit `stack` asks for (patch
+/// Q94 for an address).
 ///
 /// # Safety
-/// `source` ends with a NUL (`source_buffer`).
+/// `rt`, and a runtime in `stack`, are runtimes of the calling thread.
+unsafe fn set_stack_limit(rt: *mut q::JSRuntime, stack: StackLimit) {
+    let lowest = || {
+        thread_stack().map_or(0, |(base, size)| {
+            base.saturating_sub(ThreadStackQuotaForSize(size))
+        })
+    };
+    match stack {
+        StackLimit::ThreadQuota(0) => {
+            q::JS_SetStackLimit(rt, q::JS_GetStackLimit(rt).max(lowest()))
+        }
+        StackLimit::ThreadQuota(quota) => match thread_stack() {
+            Some((base, _)) => q::JS_SetStackLimit(rt, base.saturating_sub(quota)),
+            None => q::JS_SetMaxStackSize(rt, quota),
+        },
+        StackLimit::Within(caller) => {
+            q::JS_SetStackLimit(rt, q::JS_GetStackLimit(caller).max(lowest()))
+        }
+    }
+}
+
+/// Compiles `source` in a runtime of its own, on the calling thread, to the bytecode of a global
+/// script or module, or to the type and message of the error compiling threw ("stack overflow"
+/// beyond `stack`).
+///
+/// # Safety
+/// `source` ends with a NUL (`source_buffer`), and a runtime in `stack` is the calling thread's.
 unsafe fn compile(
-    stack_quota: usize,
-    options: &CompileOptions,
+    stack: StackLimit,
+    filename: &CStr,
     source: &[u8],
     kind: StencilKind,
 ) -> Result<Box<[u8]>, (root::JSExnType, String)> {
@@ -387,46 +897,70 @@ unsafe fn compile(
     let result = if ctx.is_null() {
         Err(out_of_memory())
     } else {
-        // The quota is the compilation's, not the context's, and counts from the base of the
-        // thread's stack (patch Q94 for an address).
-        if stack_quota > 0 {
-            match thread_stack_base() {
-                Some(base) => q::JS_SetStackLimit(rt, base.saturating_sub(stack_quota)),
-                None => q::JS_SetMaxStackSize(rt, stack_quota),
-            }
-        }
+        // The quota is the compilation's, not the context's.
+        set_stack_limit(rt, stack);
         let fun = q::JS_Eval(
             ctx,
             source.as_ptr() as *const c_char,
             source.len() - 1,
-            options.filename.as_ptr(),
+            filename.as_ptr(),
             compile_flags(kind),
         );
         let result = if q::JS_IsException(fun) != 0 {
             Err(take_exception(ctx))
         } else {
-            // The functions keep their source ranges; the stencil keeps the text (patch Q81).
-            let mut len = 0;
-            let buf = q::JS_WriteObject(
-                ctx,
-                &mut len,
-                fun,
-                (q::JS_WRITE_OBJ_BYTECODE | q::JS_WRITE_OBJ_NO_SOURCE_TEXT) as i32,
-            );
+            let bytecode = write_bytecode(ctx, fun).ok_or_else(|| take_exception(ctx));
             q::JS_FreeValue(ctx, fun);
-            if buf.is_null() {
-                Err(take_exception(ctx))
-            } else {
-                let bytecode = std::slice::from_raw_parts(buf, len).into();
-                q::js_free(ctx, buf as *mut c_void);
-                Ok(bytecode)
-            }
+            bytecode
         };
         q::JS_FreeContext(ctx);
         result
     };
     q::JS_FreeRuntime(rt);
     result
+}
+
+/// The bytecode of `code`, whose functions keep their source ranges but not the script's text,
+/// which the stencil keeps (patch Q81), or `None` with the failure's exception pending.
+///
+/// # Safety
+/// `ctx` is a realm of the calling thread's runtime, and `code` a live script or module of it.
+unsafe fn write_bytecode(ctx: *mut q::JSContext, code: q::JSValue) -> Option<Box<[u8]>> {
+    let mut len = 0;
+    let buf = q::JS_WriteObject(
+        ctx,
+        &mut len,
+        code,
+        (q::JS_WRITE_OBJ_BYTECODE | q::JS_WRITE_OBJ_NO_SOURCE_TEXT) as i32,
+    );
+    if buf.is_null() {
+        return None;
+    }
+    let bytecode = std::slice::from_raw_parts(buf, len).into();
+    q::js_free(ctx, buf as *mut c_void);
+    Some(bytecode)
+}
+
+/// The bytecode of `code`, live code of `cx`'s runtime, for the calls that write it on the
+/// embedder's behalf, which run no script and leave the pending exception as they found it: none
+/// while an exception is pending, which a failed write would replace, and none if the write
+/// fails, as near the stack's limit or the runtime's memory limit, whose exception is freed
+/// unread, so that no getter of the error runs. A write is whole or fails (patch Q90); one that
+/// left an exception counts as failed all the same. The bytecode is then compiled again from the
+/// source when it is needed.
+///
+/// # Safety
+/// `cx` is the calling thread's runtime, and `code` a live script or module of it.
+unsafe fn write_quietly(cx: &Cx, code: q::JSValue) -> Option<Box<[u8]>> {
+    if q::JS_HasException(cx.qctx()) != 0 {
+        return None;
+    }
+    let bytecode = write_bytecode(cx.qctx(), code);
+    if bytecode.is_none() || q::JS_HasException(cx.qctx()) != 0 {
+        q::JS_FreeValueRT(cx.rt, q::JS_GetException(cx.qctx()));
+        return None;
+    }
+    bytecode
 }
 
 /// The `JS_Eval` flags for compiling code of `kind`. Modules keep their requests unresolved, as
@@ -560,12 +1094,22 @@ fn push_bytes(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), root::JS::Transcode
     Ok(())
 }
 
-/// Encodes `stencil`, with the script's text unless `omit_text`; `Throw` without a build id.
+/// Encodes `stencil`, with the script's text unless `omit_text`; `Throw` without a build id. `cx`
+/// is the calling thread's runtime, which writes the bytecode of its live code. `Failure` if the
+/// stencil has to be compiled again and that fails, as beyond the stack limit (`Stencil::bytecode`).
+///
+/// # Safety
+/// As `Stencil::bytecode`.
 unsafe fn encode(
     stencil: &Stencil,
+    cx: Option<&Cx>,
+    stack_quota: usize,
     omit_text: bool,
 ) -> Result<Box<[u8]>, root::JS::TranscodeResult> {
     let build_id = transcoding_build_id().ok_or(root::JS::TranscodeResult::Throw)?;
+    let bytecode = stencil
+        .bytecode(cx, stack_quota)
+        .map_err(|_| root::JS::TranscodeResult::Failure)?;
     let source = stencil.source.as_ref();
     let mut flags = 0;
     if stencil.muted_errors {
@@ -577,7 +1121,7 @@ unsafe fn encode(
             flags |= FLAG_TEXT_OMITTED;
         }
     }
-    let mut out = Vec::with_capacity(32 + build_id.len() + stencil.bytecode.len());
+    let mut out = Vec::with_capacity(32 + build_id.len() + bytecode.len());
     out.extend_from_slice(&MAGIC);
     out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
     out.push(match stencil.kind {
@@ -586,7 +1130,7 @@ unsafe fn encode(
     });
     out.push(flags);
     push_bytes(&mut out, &build_id)?;
-    push_bytes(&mut out, &stencil.bytecode)?;
+    push_bytes(&mut out, bytecode)?;
     if let Some(source) = source {
         out.extend_from_slice(&source.lineno.to_le_bytes());
         push_bytes(&mut out, source.url.to_bytes())?;
@@ -686,13 +1230,12 @@ unsafe fn decode(
     if !reader.0.is_empty() {
         return Err(Failure_BadDecode);
     }
-    Ok(Stencil {
-        refs: AtomicUsize::new(1),
-        bytecode: bytecode.into(),
+    Ok(Stencil::new(
+        Some(bytecode.into()),
         kind,
-        muted_errors: flags & FLAG_MUTED_ERRORS != 0,
+        flags & FLAG_MUTED_ERRORS != 0,
         source,
-    })
+    ))
 }
 
 /// Hands an encoding to the caller, who frees it with `FreeTranscodeBuffer`.
@@ -768,7 +1311,11 @@ pub(crate) unsafe fn EncodeStencil_C(
     encode_stencil(cx, stencil, false, out_data, out_len)
 }
 
-/// `EncodeStencil_C`, without the script's text if `omit_text`.
+/// `EncodeStencil_C`, without the script's text if `omit_text`. A stencil that is compiled again
+/// gets the stack limit of `cx`'s runtime, which its quota sets (`JS_SetNativeStackQuota`), or with
+/// a null `cx` that of a frontend context without a quota (`FrontendContext::stack_quota`); either
+/// is bounded by nine tenths of the thread's stack where the shim knows it, also when the runtime's
+/// quota reaches further, which its direct compilations keep.
 ///
 /// # Safety
 /// `cx` is the calling thread's context or null, `stencil` a reference the caller holds, and
@@ -780,8 +1327,9 @@ pub(crate) unsafe fn encode_stencil(
     out_data: *mut *mut u8,
     out_len: *mut usize,
 ) -> root::JS::TranscodeResult {
+    let runtime = (!cx.is_null()).then(|| Cx::from_raw(cx));
     let result = take_encoding(
-        encode(&*(stencil as *const Stencil), omit_text),
+        encode(&*(stencil as *const Stencil), runtime, 0, omit_text),
         out_data,
         out_len,
     );
@@ -789,15 +1337,28 @@ pub(crate) unsafe fn encode_stencil(
     result
 }
 
+/// A stencil without bytecode, compiled with a context, is compiled again from its source here,
+/// also on its runtime's thread: while it keeps its code or its own script collects into it, and
+/// once its code went with its runtime or its script's code was gone when its collection ended.
+/// It is compiled within the frontend context's stack quota (`SetNativeStackQuota`), which
+/// SpiderMonkey measures from the base of the thread's stack, or without one within QuickJS's
+/// default limit bounded by the thread's stack where the shim knows it
+/// (`FrontendContext::stack_quota`): `Failure` if that is too little for its nesting. Its bytecode
+/// is written on its runtime's thread, if it has none and its code is still there, when the
+/// collection of delazifications into it ends, or when it is encoded with a context there or
+/// instantiated again.
+///
+/// # Safety
+/// As `encode_stencil`, with a null `cx`, and `fc` is valid.
 pub(crate) unsafe fn EncodeStencilOffThread_C(
     fc: *mut root::JS::FrontendContext,
     stencil: *mut root::JS::Stencil,
     out_data: *mut *mut u8,
     out_len: *mut usize,
 ) -> root::JS::TranscodeResult {
-    let _ = fc;
+    let stack_quota = (*(fc as *const FrontendContext)).stack_quota;
     take_encoding(
-        encode(&*(stencil as *const Stencil), false),
+        encode(&*(stencil as *const Stencil), None, stack_quota, false),
         out_data,
         out_len,
     )
@@ -949,22 +1510,42 @@ pub(crate) unsafe fn IsStencilCacheable(stencil: *mut root::JS::Stencil) -> bool
 
 /// Ends the collection of `code`, the code of a script (`JS_TAG_FUNCTION_BYTECODE`) or a module
 /// (`JS_TAG_MODULE`), and returns its stencil with the record's reference, if it was collecting.
+///
+/// # Safety
+/// `code` is a live script or module of the calling thread's runtime.
 unsafe fn take_delazifications(code: q::JSValue) -> Option<*mut root::JS::Stencil> {
     let data = q::JS_GetScriptHostData(code) as *mut Delazifications;
     if data.is_null() {
         return None;
     }
     q::JS_SetScriptHostData(code, ptr::null_mut());
-    Some(Box::from_raw(data).stencil)
+    let data = Box::from_raw(data);
+    if data.own_code {
+        // The code the record was made for, whichever of its functions, eval code or handles
+        // ends the collection.
+        let own = q::JS_GetScriptRecordCode(code);
+        if own.tag() != q::JS_TAG_UNDEFINED {
+            (*(data.stencil as *const Stencil)).write_given_up_code(own);
+        }
+    }
+    Some(data.stencil)
 }
 
 /// `JSScriptHostDataFinalizer`: releases the stencil of a script or module freed while collecting.
-/// Only Rust runs here, as the record can be freed during a GC.
+/// The record can be freed during a GC, so nothing here calls into QuickJS but `StencilRelease`
+/// freeing a stencil's live code of this runtime (`JS_FreeValueRT`); in the cycle collector's
+/// removal phase that only drops the count, and the next collection frees the code.
+///
+/// # Safety
+/// `data` is a record's `Delazifications`, which this takes, on its runtime's thread.
 pub(crate) unsafe extern "C" fn release_delazifications(_rt: *mut q::JSRuntime, data: *mut c_void) {
     let data = Box::from_raw(data as *mut Delazifications);
     StencilRelease(data.stencil);
 }
 
+/// # Safety
+/// `code` is a live script or module of the calling thread's runtime, which the caller keeps
+/// alive for the call, and `stencil` null or a reference the caller holds.
 unsafe fn start_collecting(
     code: q::JSValue,
     stencil: *mut root::JS::Stencil,
@@ -975,12 +1556,19 @@ unsafe fn start_collecting(
     } else if !q::JS_GetScriptHostData(code).is_null() {
         root::JS::CollectDelazificationsResult::AlreadyStarted
     } else {
-        let data = Box::into_raw(Box::new(Delazifications { stencil }));
+        let s = &*(stencil as *const Stencil);
+        let cx = super::try_current();
+        let own_code = cx.is_some() && s.has_live_code(q::JS_GetScriptRecordCode(code));
+        let data = Box::into_raw(Box::new(Delazifications { stencil, own_code }));
         if q::JS_SetScriptHostData(code, data as *mut c_void) < 0 {
             drop(Box::from_raw(data));
             root::JS::CollectDelazificationsResult::NotSupported
         } else {
             StencilAddRef(stencil);
+            // This can end the collection (`give_up_live_code`): `data` is not used after it.
+            if let Some(cx) = cx {
+                s.give_up_live_code(cx, own_code);
+            }
             root::JS::CollectDelazificationsResult::NewlyStarted
         }
     };
@@ -1094,9 +1682,25 @@ pub(crate) unsafe fn PrepareForInstantiate(
 }
 
 /// Reads the stencil's script (`module` false) or module from its bytecode, with the text the
-/// functions' source ranges refer to.
+/// functions' source ranges refer to. The first instantiation of a script compiled in the calling
+/// realm takes its code instead.
+///
+/// # Safety
+/// `cx` is the calling thread's runtime, in a realm, and `stencil` a reference the caller holds.
 unsafe fn read_code(cx: &Cx, stencil: &Stencil, flags: i32, module: bool) -> q::JSValue {
-    let bytecode = &stencil.bytecode;
+    if let Some(code) = stencil.take_live_code(cx) {
+        // A stencil that already has its bytecode keeps the code no longer.
+        stencil.settle(cx.rt);
+        return code;
+    }
+    let bytecode = match stencil.bytecode(Some(cx), 0) {
+        Ok(bytecode) => bytecode,
+        Err((kind, message)) => {
+            let message = CString::new(message.replace('\0', "")).unwrap_or_default();
+            throw_error(cx.as_raw(), kind, &message);
+            return q::JS_EXCEPTION;
+        }
+    };
     let code = if module {
         q::JS_ReadModule(cx.qctx(), bytecode.as_ptr(), bytecode.len(), flags)
     } else {
@@ -1210,6 +1814,8 @@ unsafe fn instantiate_for_debuggers(cx: &Cx, stencil: &Stencil, flags: i32) -> *
         }
         return cx.adopt(script).to_qjs().ptr() as *mut root::JSScript;
     };
+    // Live code of another runtime goes to that runtime's thread, as for a read.
+    stencil.hand_over(cx.rt);
     let buf = &source.buffer;
     let mut script = q::JS_Eval(
         cx.qctx(),
@@ -1343,10 +1949,15 @@ pub(crate) unsafe fn StencilAddRef(stencil: *mut root::JS::Stencil) {
         .fetch_add(1, Ordering::Relaxed);
 }
 
+/// # Safety
+/// `stencil` is a reference the caller holds, which this releases. The last one may go on any
+/// thread: live code is then freed on its runtime's thread (`release_live`).
 pub(crate) unsafe fn StencilRelease(stencil: *mut root::JS::Stencil) {
     let s = stencil as *mut Stencil;
     if (*s).refs.fetch_sub(1, Ordering::Release) == 1 {
         fence(Ordering::Acquire);
-        drop(Box::from_raw(s));
+        if release_live(s) {
+            drop(Box::from_raw(s));
+        }
     }
 }

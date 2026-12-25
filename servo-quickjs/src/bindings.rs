@@ -1765,6 +1765,9 @@ unsafe extern "C" {
     pub fn JS_GetScriptHostData(script: JSValue) -> *mut ::std::os::raw::c_void;
 }
 unsafe extern "C" {
+    pub fn JS_GetScriptRecordCode(script: JSValue) -> JSValue;
+}
+unsafe extern "C" {
     pub fn JS_GetActiveScript(ctx: *mut JSContext) -> JSValue;
 }
 unsafe extern "C" {

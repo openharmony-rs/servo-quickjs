@@ -267,6 +267,13 @@ pub fn obj_usage() -> (usize, usize) {
     }
 }
 
+/// How many references to `stencil` wait for the thread of the runtime whose code the stencil
+/// keeps, to give the code up when it next tidies: one at most, for tests.
+#[doc(hidden)]
+pub fn stencil_hand_overs(stencil: *mut crate::jsapi::JS::Stencil) -> usize {
+    crate::engine::stencil_hand_overs(stencil)
+}
+
 /// Encodes a stencil like `EncodeStencil_C`, but without the script's text (patch Q81), only its
 /// length: the encoding can then only be decoded by `decode_stencil_with_source`, given the same
 /// text. For an embedder that has the script's text when it decodes, such as a cache whose entries

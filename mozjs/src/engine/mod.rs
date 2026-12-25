@@ -408,6 +408,9 @@ pub(crate) unsafe fn release_dom_stub_count(obj: *mut root::JSObject, count: u32
 
 pub(crate) fn drain_current_pool() {
     if let Some(cx) = try_current() {
+        // First, so that the drain takes what freeing the stencils' code releases into the pool.
+        // SAFETY: `cx` is the live runtime of this thread, between tasks.
+        unsafe { stencil::tidy_stencils(cx.rt) };
         #[cfg(qjs_pool_stats)]
         pool_stats::task_drained(cx.pool.len());
         cx.drain_pool((0, 0));
@@ -422,8 +425,11 @@ pub(crate) fn drain_pool_and_gc() {
     let Some(cx) = try_current() else {
         return;
     };
-    cx.drain_pool((0, 0));
+    // As `drain_current_pool`, but not counted as a task (`pool_stats`).
     // SAFETY: `cx` is the live runtime of this thread, and the caller is a JS hook on it.
+    unsafe { stencil::tidy_stencils(cx.rt) };
+    cx.drain_pool((0, 0));
+    // SAFETY: as above.
     unsafe { JS_GC(cx.as_raw(), root::JS::GCReason::API) };
 }
 
