@@ -9,6 +9,7 @@
 
 use std::ffi::CStr;
 use std::ptr::{self, NonNull};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use mozjs::context::{JSContext, RawJSContext};
@@ -442,6 +443,107 @@ fn termination_in_hook() {
         );
         assert!(!unsafe { jsapi::JS_IsExceptionPending(cx.raw_cx()) });
     });
+}
+
+static TERMINATIONS: AtomicUsize = AtomicUsize::new(0);
+
+unsafe extern "C" fn count_termination(_: *mut RawJSContext) -> bool {
+    TERMINATIONS.fetch_add(1, Ordering::SeqCst);
+    false
+}
+
+/// As in SpiderMonkey, where it runs no script, installing the emulation leaves a requested
+/// interrupt pending: the next script is terminated.
+#[test]
+fn define_debugger_object_leaves_interrupt_pending() {
+    let mut runtime = Runtime::new(engine());
+    let context = runtime.cx();
+    unsafe {
+        rooted!(&in(context) let global = new_global(context));
+        let mut realm = AutoRealm::new_from_handle(context, global.handle());
+        let (global, cx) = realm.global_and_reborrow();
+        assert!(jsapi::JS_AddInterruptCallback(
+            cx.raw_cx(),
+            Some(count_termination)
+        ));
+        jsapi::JS_RequestInterruptCallback(cx.raw_cx());
+        assert!(JS_DefineDebuggerObject(cx, global));
+        assert!(!jsapi::JS_IsExceptionPending(cx.raw_cx()));
+        let mut found = false;
+        assert!(jsapi::JS_HasOwnProperty(
+            cx.raw_cx(),
+            global.into(),
+            c"Debugger".as_ptr(),
+            &mut found
+        ));
+        assert!(found);
+        assert_eq!(TERMINATIONS.load(Ordering::SeqCst), 0);
+        assert!(eval_as(cx, global, "'not terminated'", c"test.js", None).is_err());
+        assert!(!jsapi::JS_IsExceptionPending(cx.raw_cx()));
+        assert_eq!(TERMINATIONS.load(Ordering::SeqCst), 1);
+        let v = eval(cx, global, "typeof Debugger");
+        assert_eq!(
+            jsstr_to_string(cx, NonNull::new(v.to_string()).unwrap()),
+            "function"
+        );
+        assert_eq!(TERMINATIONS.load(Ordering::SeqCst), 1);
+    }
+}
+
+static LATE_TERMINATIONS: AtomicUsize = AtomicUsize::new(0);
+
+unsafe extern "C" fn count_late_termination(_: *mut RawJSContext) -> bool {
+    LATE_TERMINATIONS.fetch_add(1, Ordering::SeqCst);
+    false
+}
+
+/// The same for an interrupt that is requested while the install's script runs, here from the
+/// global's `Object.freeze`, which that script calls, and polled before the install ends.
+#[test]
+fn define_debugger_object_leaves_interrupt_requested_during_it_pending() {
+    let mut runtime = Runtime::new(engine());
+    let context = runtime.cx();
+    unsafe {
+        rooted!(&in(context) let global = new_global(context));
+        let mut realm = AutoRealm::new_from_handle(context, global.handle());
+        let (global, cx) = realm.global_and_reborrow();
+        assert!(jsapi::JS_AddInterruptCallback(
+            cx.raw_cx(),
+            Some(count_late_termination)
+        ));
+        assert!(!jsapi::JS_DefineFunction(
+            cx.raw_cx(),
+            global.into(),
+            c"requestTermination".as_ptr(),
+            Some(request_termination),
+            0,
+            0
+        )
+        .is_null());
+        eval(
+            cx,
+            global,
+            "const freeze = Object.freeze;
+             Object.freeze = object => {
+               if (!globalThis.requested) {
+                 globalThis.requested = true;
+                 requestTermination();
+                 for (let i = 0; i < 20000; i++) {}
+               }
+               return freeze(object);
+             };",
+        );
+        assert!(JS_DefineDebuggerObject(cx, global));
+        assert!(!jsapi::JS_IsExceptionPending(cx.raw_cx()));
+        assert_eq!(LATE_TERMINATIONS.load(Ordering::SeqCst), 0);
+        assert!(eval_as(cx, global, "'not terminated'", c"test.js", None).is_err());
+        assert_eq!(LATE_TERMINATIONS.load(Ordering::SeqCst), 1);
+        let v = eval(cx, global, "requested && typeof Debugger");
+        assert_eq!(
+            jsstr_to_string(cx, NonNull::new(v.to_string()).unwrap()),
+            "function"
+        );
+    }
 }
 
 /// Collects garbage, after the end of the task (the pool and the targets of WeakRefs it kept).

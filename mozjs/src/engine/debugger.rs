@@ -661,20 +661,23 @@ pub(crate) unsafe fn JS_DefineDebuggerObject(
         return false;
     }
     let qctx = (*realm).qctx;
-    let factory = q::JS_Eval(
-        qctx,
-        SOURCE.as_ptr() as *const c_char,
-        SOURCE.len() - 1,
-        c"resource:///debugger_api.js".as_ptr(),
-        q::JS_EVAL_TYPE_GLOBAL as c_int,
-    );
-    if factory.tag() == q::JS_TAG_EXCEPTION {
-        return false;
-    }
-    let mut natives = [new_natives(qctx)];
-    let result = q::JS_Call(qctx, factory, q::JS_UNDEFINED, 1, natives.as_mut_ptr());
-    q::JS_FreeValue(qctx, factory);
-    q::JS_FreeValue(qctx, natives[0]);
+    let result = super::holding_interrupts(cx, || {
+        let factory = q::JS_Eval(
+            qctx,
+            SOURCE.as_ptr() as *const c_char,
+            SOURCE.len() - 1,
+            c"resource:///debugger_api.js".as_ptr(),
+            q::JS_EVAL_TYPE_GLOBAL as c_int,
+        );
+        if factory.tag() == q::JS_TAG_EXCEPTION {
+            return factory;
+        }
+        let mut natives = [new_natives(qctx)];
+        let result = q::JS_Call(qctx, factory, q::JS_UNDEFINED, 1, natives.as_mut_ptr());
+        q::JS_FreeValue(qctx, factory);
+        q::JS_FreeValue(qctx, natives[0]);
+        result
+    });
     if result.tag() == q::JS_TAG_EXCEPTION {
         return false;
     }
