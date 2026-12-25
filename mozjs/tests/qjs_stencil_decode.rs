@@ -5,7 +5,7 @@
 //! QuickJS shim: decoding encoded stencils with the JSAPI `DecodeStencil`, and reading the
 //! `JS_WriteObject` bytecode they hold.
 
-use std::ffi::{c_char, c_void, CString};
+use std::ffi::{c_char, c_void, CStr, CString};
 use std::ptr;
 use std::sync::OnceLock;
 
@@ -207,22 +207,34 @@ fn with_context(f: impl FnOnce(*mut qjs::JSContext)) {
     }
 }
 
-/// `JS_ReadScript` and `JS_ReadModule` (patches Q50 and Q58) give an exception for bytes that
-/// hold the other kind of code, or that they cannot read.
+/// `JS_ReadScript` and `JS_ReadModule` (patches Q50 and Q58) throw a TypeError for bytes that
+/// hold the other kind of code and an error for bytes they cannot read, and leave no module on the
+/// context's list: a module read as a script goes with the error (patch Q92).
 #[test]
 fn read_script_and_module_reject_other_bytes() {
     with_context(|ctx| unsafe {
         let script = bytecode("6 * 7", Kind::Script);
         let module = bytecode("export const answer = 42;", Kind::Module);
-        for (bytes, kind) in [
-            (&module[..], Kind::Script),
-            (&script[..], Kind::Module),
-            (&script[..script.len() / 2], Kind::Script),
-            (&module[..module.len() / 2], Kind::Module),
+        let name = qjs::JS_NewAtom(ctx, c"decode-bytecode.js".as_ptr());
+        for (bytes, kind, thrown) in [
+            (&module[..], Kind::Script, Some(c"TypeError: not a script")),
+            (&script[..], Kind::Module, Some(c"TypeError: not a module")),
+            (&script[..script.len() / 2], Kind::Script, None),
+            (&module[..module.len() / 2], Kind::Module, None),
         ] {
             assert_eq!(read(ctx, bytes, kind).tag(), qjs::JS_TAG_EXCEPTION);
-            qjs::JS_FreeValue(ctx, qjs::JS_GetException(ctx));
+            assert_ne!(qjs::JS_HasException(ctx), 0);
+            let exception = qjs::JS_GetException(ctx);
+            assert_ne!(qjs::JS_IsError(ctx, exception), 0);
+            if let Some(thrown) = thrown {
+                let text = qjs::JS_ToCString(ctx, exception);
+                assert_eq!(CStr::from_ptr(text), thrown);
+                qjs::JS_FreeCString(ctx, text);
+            }
+            qjs::JS_FreeValue(ctx, exception);
+            assert!(qjs::JS_FindLoadedModule(ctx, name).is_null());
         }
+        qjs::JS_FreeAtom(ctx, name);
     });
 }
 

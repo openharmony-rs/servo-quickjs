@@ -1169,6 +1169,10 @@ pub(crate) unsafe fn ConvertFrontendErrorsToRuntimeErrors(
     let flags = compile_flags(failed.kind);
     let script = eval(cx, options, &failed.source, flags);
     if q::JS_IsException(script) == 0 {
+        if script.tag() == q::JS_TAG_MODULE {
+            // Compiled only to throw the error: it goes with this reference (patch Q92).
+            q::JS_DetachModule(cx.qctx(), script.ptr() as *mut q::JSModuleDef);
+        }
         q::JS_FreeValue(cx.qctx(), script);
         let (kind, message) = &failed.error;
         let message = CString::new(message.replace('\0', "")).unwrap_or_default();

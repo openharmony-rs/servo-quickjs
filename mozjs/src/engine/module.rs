@@ -270,11 +270,15 @@ pub(crate) unsafe fn new_module_object(
 ) -> *mut root::JSObject {
     let class = classes(cx.rt).module;
     let obj = q::JS_NewObjectProtoClass(cx.qctx(), q::JS_NULL, class);
+    let m = module.ptr() as *mut q::JSModuleDef;
     if obj.tag() == q::JS_TAG_EXCEPTION {
+        // A module not linked yet goes with this reference, not with its context (patch Q92).
+        if q::JS_IsModuleLinked(m) == 0 {
+            q::JS_DetachModule(cx.qctx(), m);
+        }
         q::JS_FreeValueRT(cx.rt, module);
         return ptr::null_mut();
     }
-    let m = module.ptr() as *mut q::JSModuleDef;
     let count = if kind == ModuleKind::JavaScript {
         q::JS_GetModuleRequestCount(m) as usize
     } else {
@@ -508,6 +512,10 @@ unsafe fn synthetic_module(cx: &Cx, name: &CStr, value: q::JSValue) -> *mut root
     let qctx = cx.qctx();
     let m = q::JS_NewCModule(qctx, name.as_ptr(), Some(synthetic_module_init));
     if m.is_null() || q::JS_AddModuleExport(qctx, m, c"default".as_ptr()) < 0 {
+        if !m.is_null() {
+            // Its context's list holds its only reference: it goes with it (patch Q92).
+            q::JS_DetachModule(qctx, m);
+        }
         q::JS_FreeValue(qctx, value);
         return ptr::null_mut();
     }

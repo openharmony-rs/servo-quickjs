@@ -42370,7 +42370,7 @@ static JSValue JS_ReadModuleRec(BCReaderState *s)
     JSValue obj;
     JSModuleDef *m = NULL;
     JSAtom module_name;
-    int i;
+    int i, count;
     uint8_t v8;
 
     if (bc_get_atom(s, &module_name))
@@ -42387,13 +42387,17 @@ static JSValue JS_ReadModuleRec(BCReaderState *s)
         m->script_or_module = js_dup_script_or_module(s->script_or_module);
     }
     obj = JS_NewModuleValue(ctx, m);
-    if (bc_get_leb128_int(s, &m->req_module_entries_count))
+    /* Servo: a number of entries is set once their array exists: the module is on its
+       context's list, and a collection, which making the error of a failed allocation can
+       run, walks the arrays. Entries not read yet are zero, which counts as nothing (Q92) */
+    if (bc_get_leb128_int(s, &count))
         goto fail;
-    if (m->req_module_entries_count != 0) {
-        m->req_module_entries_size = m->req_module_entries_count;
-        m->req_module_entries = js_mallocz(ctx, sizeof(m->req_module_entries[0]) * m->req_module_entries_size);
+    if (count != 0) {
+        m->req_module_entries = js_mallocz(ctx, sizeof(m->req_module_entries[0]) * count);
         if (!m->req_module_entries)
             goto fail;
+        m->req_module_entries_size = count;
+        m->req_module_entries_count = count;
         for(i = 0; i < m->req_module_entries_count; i++) {
             JSReqModuleEntry *rme = &m->req_module_entries[i];
             JSValue val;
@@ -42411,13 +42415,14 @@ static JSValue JS_ReadModuleRec(BCReaderState *s)
         }
     }
 
-    if (bc_get_leb128_int(s, &m->export_entries_count))
+    if (bc_get_leb128_int(s, &count))
         goto fail;
-    if (m->export_entries_count != 0) {
-        m->export_entries_size = m->export_entries_count;
-        m->export_entries = js_mallocz(ctx, sizeof(m->export_entries[0]) * m->export_entries_size);
+    if (count != 0) {
+        m->export_entries = js_mallocz(ctx, sizeof(m->export_entries[0]) * count);
         if (!m->export_entries)
             goto fail;
+        m->export_entries_size = count;
+        m->export_entries_count = count;
         for(i = 0; i < m->export_entries_count; i++) {
             JSExportEntry *me = &m->export_entries[i];
             if (bc_get_u8(s, &v8))
@@ -42440,13 +42445,14 @@ static JSValue JS_ReadModuleRec(BCReaderState *s)
         }
     }
 
-    if (bc_get_leb128_int(s, &m->star_export_entries_count))
+    if (bc_get_leb128_int(s, &count))
         goto fail;
-    if (m->star_export_entries_count != 0) {
-        m->star_export_entries_size = m->star_export_entries_count;
-        m->star_export_entries = js_mallocz(ctx, sizeof(m->star_export_entries[0]) * m->star_export_entries_size);
+    if (count != 0) {
+        m->star_export_entries = js_mallocz(ctx, sizeof(m->star_export_entries[0]) * count);
         if (!m->star_export_entries)
             goto fail;
+        m->star_export_entries_size = count;
+        m->star_export_entries_count = count;
         for(i = 0; i < m->star_export_entries_count; i++) {
             JSStarExportEntry *se = &m->star_export_entries[i];
             if (bc_get_leb128_int(s, &se->req_module_idx))
@@ -42454,13 +42460,14 @@ static JSValue JS_ReadModuleRec(BCReaderState *s)
         }
     }
 
-    if (bc_get_leb128_int(s, &m->import_entries_count))
+    if (bc_get_leb128_int(s, &count))
         goto fail;
-    if (m->import_entries_count != 0) {
-        m->import_entries_size = m->import_entries_count;
-        m->import_entries = js_mallocz(ctx, sizeof(m->import_entries[0]) * m->import_entries_size);
+    if (count != 0) {
+        m->import_entries = js_mallocz(ctx, sizeof(m->import_entries[0]) * count);
         if (!m->import_entries)
             goto fail;
+        m->import_entries_size = count;
+        m->import_entries_count = count;
         for(i = 0; i < m->import_entries_count; i++) {
             JSImportEntry *mi = &m->import_entries[i];
             uint8_t v8;
@@ -42486,10 +42493,10 @@ static JSValue JS_ReadModuleRec(BCReaderState *s)
     return obj;
  fail:
     if (m) {
-        /* Servo: js_free_module_def() clears the record's module, but it does not run for a
-           module the context's list of modules still holds, as this one: clear it here */
-        if (s->script_or_module && s->script_or_module->module == m)
-            s->script_or_module->module = NULL;
+        /* Servo: off the context's list of modules, which would keep the partly read
+           module and what it read until the context is freed: it is freed here, and
+           js_free_module_def() clears the record's module (Q92) */
+        JS_DetachModule(ctx, m);
         JS_FreeValue(ctx, JS_MKPTR(JS_TAG_MODULE, m));
     }
     return JS_EXCEPTION;
@@ -42973,6 +42980,9 @@ JSValue JS_ReadScript(JSContext *ctx, const uint8_t *buf, size_t buf_len, int ev
     obj = JS_ReadObject2(ctx, buf, buf_len, JS_READ_OBJ_BYTECODE, sm);
     js_free_script_or_module(ctx->rt, sm);
     if (!JS_IsException(obj) && JS_VALUE_GET_TAG(obj) != JS_TAG_FUNCTION_BYTECODE) {
+        /* Servo: a module read here goes, as one whose read failed (Q92) */
+        if (JS_VALUE_GET_TAG(obj) == JS_TAG_MODULE)
+            JS_DetachModule(ctx, JS_VALUE_GET_PTR(obj));
         JS_FreeValue(ctx, obj);
         return JS_ThrowTypeError(ctx, "not a script");
     }
@@ -65798,6 +65808,18 @@ JS_BOOL JS_IsCModule(JSModuleDef *m)
 JSModuleDef *JS_FindLoadedModule(JSContext *ctx, JSAtom name)
 {
     return js_find_loaded_module(ctx, name);
+}
+
+/* Servo: the contract is in quickjs.h. Only an unlinked module goes: the
+   requests of a linked module's importers point to it without a reference (Q92) */
+void JS_DetachModule(JSContext *ctx, JSModuleDef *m)
+{
+    if (!m->link.next || m->status != JS_MODULE_STATUS_UNLINKED)
+        return;
+    list_del(&m->link);
+    m->link.prev = NULL;
+    m->link.next = NULL;
+    JS_FreeValue(ctx, JS_MKPTR(JS_TAG_MODULE, m));
 }
 
 /* Sets the module of every unresolved request reachable from 'm'. A module is

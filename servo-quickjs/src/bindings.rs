@@ -1643,6 +1643,9 @@ unsafe extern "C" {
     pub fn JS_FindLoadedModule(ctx: *mut JSContext, name: JSAtom) -> *mut JSModuleDef;
 }
 unsafe extern "C" {
+    pub fn JS_DetachModule(ctx: *mut JSContext, m: *mut JSModuleDef);
+}
+unsafe extern "C" {
     pub fn JS_GetScriptFileName(ctx: *mut JSContext, script: JSValue) -> JSAtom;
 }
 unsafe extern "C" {
