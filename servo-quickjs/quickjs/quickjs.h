@@ -1198,15 +1198,21 @@ JSModuleDef *JS_FindLoadedModule(JSContext *ctx, JSAtom name);
    once if there is none (a module of JS_NewCModule()).
    - 'm' is a live module of 'ctx'.
    - Call it outside a resolver callback, linking or evaluation: JS_LinkModule()
-     resolves the requests and creates the functions while 'm' is unlinked.
+     resolves the requests and creates the functions while 'm' is unlinked. A
+     module compiled anew inside such a callback, which no link in progress
+     reaches, can be detached there.
    - Not checked, a use after free if broken: no request of another module
      points to 'm', also after a failed link, as requests hold no reference.
    - Not checked, a use after free if broken: 'm' is not run afterwards, as
      JS_EvalFunction() goes on with the list's reference, nor given to a
-     resolver.
+     resolver, unless JS_AttachModule() put it back.
    - A module that is linked, or being linked or evaluated, stays on the list,
-     and a second call on a live module does nothing. */
+     and a second call on a live module does nothing.
+   JS_AttachModule() puts a detached module back, on the list of 'ctx', the
+   context it was compiled in, before it is linked: linking needs every module of
+   the graph to stay alive. */
 void JS_DetachModule(JSContext *ctx, JSModuleDef *m);
+void JS_AttachModule(JSContext *ctx, JSModuleDef *m);
 /* Servo: the file name of a compiled script (JS_TAG_FUNCTION_BYTECODE), or
    JS_ATOM_NULL */
 JSAtom JS_GetScriptFileName(JSContext *ctx, JSValueConst script);

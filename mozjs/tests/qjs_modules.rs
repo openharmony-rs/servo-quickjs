@@ -4,31 +4,36 @@
 
 //! QuickJS shim: ES modules loaded the way Servo does it (script_module.rs, module_loading.rs).
 //! `LoadRequestedModules` asks the load hook for each request, which "fetches" the module from
-//! an in-memory map, compiles it and finishes the load; then the host links and evaluates.
+//! an in-memory map, compiles it and finishes the load; then the host links and evaluates. Most
+//! tests run once for each way of compiling a module (`Mode`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::{c_void, CString};
 use std::marker::PhantomData;
 use std::ptr;
-use std::sync::OnceLock;
 
 use mozjs::context::JSContext;
+use mozjs::jsapi::JS::CollectDelazificationsResult;
 use mozjs::jsapi::{
     self, GCReason, Heap, JSContext as RawJSContext, JSObject, JSScript, JSString,
-    ModuleErrorBehaviour, ModuleType, OnNewGlobalHookOption, Value,
+    ModuleErrorBehaviour, ModuleType, Value,
 };
 use mozjs::jsval::{Int32Value, JSVal, PrivateValue, UndefinedValue};
+use mozjs::offthread::FrontendContext;
 use mozjs::qjs;
 use mozjs::rooted;
 use mozjs::rust::wrappers2::{
     CompileJsonModule1, CompileModule1, CompileModuleScriptToStencil, GetModuleNamespace,
-    GetRequestedModuleType, InstantiateModuleStencil, JS_GetPendingException, JS_NewGlobalObject,
-    LoadRequestedModules1, ModuleEvaluate, ModuleLink, ThrowOnModuleEvaluationFailure,
+    GetRequestedModuleType, InstantiateModuleStencil, JS_GetPendingException,
+    LoadRequestedModules1, ModuleEvaluate, ModuleLink, StartCollectingDelazifications1,
+    ThrowOnModuleEvaluationFailure,
 };
-use mozjs::rust::{
-    transform_str_to_source_text, CompileOptionsWrapper, JSEngine, JSEngineHandle, RealmOptions,
-    Runtime, Stencil, SIMPLE_GLOBAL_CLASS,
+use mozjs::rust::{transform_str_to_source_text, CompileOptionsWrapper, Runtime, Stencil};
+
+mod stencil_common;
+use stencil_common::{
+    decode, encode, encode_written, engine, held, instantiate_options, new_global,
 };
 
 const BASE: &str = "https://test/";
@@ -49,12 +54,28 @@ struct Loader {
     import_promises: Vec<Box<Heap<*mut JSObject>>>,
     /// Rejection tracker calls: (promise, handled).
     rejections: Vec<(*mut c_void, bool)>,
-    /// Whether JavaScript modules are compiled to stencils and instantiated from them, as Servo
-    /// does for its bytecode cache, instead of compiled with `CompileModule1`.
-    stencils: bool,
+    /// The stencils of the JavaScript modules by URL, which collect into them as Servo's bytecode
+    /// cache has them do until it encodes them.
+    stencils: HashMap<String, Stencil>,
+    /// Whether modules are instantiated from the stencils above instead of compiled again.
+    reuse_stencils: bool,
+}
+
+/// How the loader compiles JavaScript modules.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Mode {
+    /// With `CompileModule1`.
+    Compile,
+    /// To a stencil with the context, which compiles them in its realm, instantiated at once, as
+    /// Servo's bytecode cache does: the instantiation takes the module that was compiled.
+    Stencil,
+    /// To a stencil in a runtime of its own, with a frontend context, as off the main thread:
+    /// the instantiation reads its bytecode.
+    OwnRuntime,
 }
 
 thread_local!(static LOADER: RefCell<Loader> = RefCell::new(Loader::default()));
+thread_local!(static MODE: Cell<Mode> = const { Cell::new(Mode::Compile) });
 
 /// Drops the module map before the runtime (its `Heap`s release references).
 struct LoaderGuard;
@@ -107,6 +128,49 @@ fn private_id(private: &Value) -> usize {
     }
 }
 
+/// How many times QuickJS read bytecode in the runtime.
+fn binary_objects(cx: &mut JSContext) -> i64 {
+    unsafe {
+        let mut usage = std::mem::zeroed::<qjs::JSMemoryUsage>();
+        qjs::JS_ComputeMemoryUsage(
+            jsapi::JS_GetRuntime(cx.raw_cx()) as *mut qjs::JSRuntime,
+            &mut usage,
+        );
+        usage.binary_object_count
+    }
+}
+
+/// A module stencil of `source` compiled as `mode` says, with an error pending if compiling fails.
+unsafe fn compile_to_stencil(
+    cx: &mut JSContext,
+    options: &CompileOptionsWrapper,
+    source: &str,
+    mode: Mode,
+) -> Stencil {
+    let mut text = transform_str_to_source_text(source);
+    if mode == Mode::Stencil {
+        return Stencil::from_raw(CompileModuleScriptToStencil(cx, options.ptr, &mut text));
+    }
+    let fc = FrontendContext::new();
+    let stencil = Stencil::from_raw(jsapi::CompileModuleScriptToStencil2(
+        *fc,
+        options.ptr,
+        &mut text,
+    ));
+    if stencil.is_null() {
+        jsapi::ConvertFrontendErrorsToRuntimeErrors(cx.raw_cx(), *fc, options.ptr);
+    }
+    stencil
+}
+
+/// A reference of its own to the loader's stencil of `url`, if it reuses its stencils.
+unsafe fn reused_stencil(url: &str) -> Option<Stencil> {
+    LOADER.with(|l| {
+        let l = l.borrow();
+        Some(held(**l.stencils.get(url).filter(|_| l.reuse_stencils)?))
+    })
+}
+
 unsafe fn compile(
     cx: &mut JSContext,
     url: &str,
@@ -115,26 +179,36 @@ unsafe fn compile(
 ) -> *mut JSObject {
     let options = CompileOptionsWrapper::new(cx, CString::new(url).unwrap(), 1);
     let mut text = transform_str_to_source_text(source);
-    let stencils = LOADER.with(|l| l.borrow().stencils);
+    let mode = MODE.get();
     let record = match module_type {
         ModuleType::JSON => CompileJsonModule1(cx, options.ptr, &mut text),
-        _ if stencils => {
-            let stencil =
-                Stencil::from_raw(CompileModuleScriptToStencil(cx, options.ptr, &mut text));
+        _ if mode == Mode::Compile => CompileModule1(cx, options.ptr, &mut text),
+        _ => {
+            let reused = reused_stencil(url);
+            let reads_bytecode = reused.is_some() || mode == Mode::OwnRuntime;
+            let stencil = reused.unwrap_or_else(|| compile_to_stencil(cx, &options, source, mode));
             if stencil.is_null() {
                 return ptr::null_mut();
             }
-            let base = &(*options.ptr)._base;
-            let instantiate_options = jsapi::InstantiateOptions {
-                skipFilenameValidation: base.skipFilenameValidation_,
-                hideScriptFromDebugger: base.hideScriptFromDebugger_,
-                deferDebugMetadata: base.deferDebugMetadata_,
-                eagerDelazificationStrategy_: base.eagerDelazificationStrategy_,
-                eagerBaselineStrategy_: base.eagerBaselineStrategy_,
-            };
-            InstantiateModuleStencil(cx, &instantiate_options, *stencil, ptr::null_mut())
+            let reads = binary_objects(cx);
+            rooted!(&in(cx) let record = InstantiateModuleStencil(cx, &instantiate_options(&options), *stencil, ptr::null_mut()));
+            if record.get().is_null() {
+                return ptr::null_mut();
+            }
+            // Only the first instantiation of a stencil compiled in this realm needs no bytecode.
+            let read = binary_objects(cx) - reads;
+            assert_eq!(read, reads_bytecode as i64, "{url}");
+            let mut collecting = CollectDelazificationsResult::NotSupported;
+            assert!(StartCollectingDelazifications1(
+                cx,
+                record.handle(),
+                *stencil,
+                &mut collecting
+            ));
+            assert_eq!(collecting, CollectDelazificationsResult::NewlyStarted);
+            LOADER.with(|l| l.borrow_mut().stencils.insert(url.to_owned(), stencil));
+            record.get()
         }
-        _ => CompileModule1(cx, options.ptr, &mut text),
     };
     if record.is_null() {
         return record;
@@ -416,33 +490,13 @@ unsafe fn execute_classic(cx: &mut JSContext, url: &str, source: &str, id: usize
     mozjs::rust::wrappers2::JS_ExecuteScript(cx, script.handle(), rval.handle_mut())
 }
 
-/// The engine can be initialized once per process; the tests share it and never shut it down.
-fn engine() -> JSEngineHandle {
-    static ENGINE: OnceLock<JSEngineHandle> = OnceLock::new();
-    ENGINE
-        .get_or_init(|| {
-            let engine = JSEngine::init().unwrap();
-            let handle = engine.handle();
-            std::mem::forget(engine);
-            handle
-        })
-        .clone()
-}
-
 /// Runs `f` in a new global's realm (and runtime) with the module hooks installed.
 fn with_realm(f: impl FnOnce(&mut JSContext)) {
     let mut runtime = Runtime::new(engine());
     let _loader = LoaderGuard;
     let cx = runtime.cx();
-    let options = RealmOptions::default();
     unsafe {
-        rooted!(&in(cx) let global = JS_NewGlobalObject(
-            cx,
-            &SIMPLE_GLOBAL_CLASS,
-            ptr::null_mut(),
-            OnNewGlobalHookOption::FireOnNewGlobalHook,
-            &*options,
-        ));
+        rooted!(&in(cx) let global = new_global(cx));
         let mut realm = mozjs::realm::AutoRealm::new_from_handle(cx, global.handle());
         let cx = &mut *realm;
         install_hooks(cx);
@@ -450,7 +504,49 @@ fn with_realm(f: impl FnOnce(&mut JSContext)) {
     }
 }
 
-#[test]
+macro_rules! in_mode {
+    ($mode:ident, $module:ident, [$($test:ident),*]) => {
+        mod $module {
+            $(
+                #[test]
+                fn $test() {
+                    super::MODE.set(super::Mode::$mode);
+                    super::$test();
+                }
+            )*
+        }
+    };
+}
+
+/// The tests run with each way of compiling modules (`Mode`).
+macro_rules! in_every_mode {
+    ($($test:ident),* $(,)?) => {
+        in_mode!(Compile, compiled, [$($test),*]);
+        in_mode!(Stencil, stencil, [$($test),*]);
+        in_mode!(OwnRuntime, own_runtime, [$($test),*]);
+    };
+}
+
+in_every_mode!(
+    module_graph,
+    import_meta_after_record_freed,
+    cyclic_imports,
+    evaluation_error,
+    top_level_await,
+    top_level_await_rejection_is_reported,
+    terminated_evaluation,
+    terminated_async_evaluation,
+    module_evaluation_defers_interrupts,
+    async_module_does_not_look_up_constructor,
+    json_modules,
+    compile_and_link_errors,
+    import_attributes,
+    dynamic_import,
+    script_privates,
+    global_from_script,
+    positions_and_source,
+);
+
 fn module_graph() {
     add_sources(&[
         ("root.js", "import { a, c } from './a.js';\nimport { b } from './b.js';\nexport const sum = a + b + c;\nexport const id = import.meta.id;\nexport const sameMeta = import.meta === import.meta;"),
@@ -522,7 +618,6 @@ fn module_graph() {
     });
 }
 
-#[test]
 fn import_meta_after_record_freed() {
     with_realm(|cx| unsafe {
         let url = url("late.js");
@@ -557,7 +652,6 @@ fn import_meta_after_record_freed() {
     });
 }
 
-#[test]
 fn cyclic_imports() {
     add_sources(&[
         ("main.js", "import { getB } from './a.js';\nexport const result = getB();"),
@@ -595,7 +689,6 @@ fn cyclic_imports() {
     });
 }
 
-#[test]
 fn evaluation_error() {
     add_sources(&[
         (
@@ -648,7 +741,6 @@ fn evaluation_error() {
     });
 }
 
-#[test]
 fn top_level_await() {
     add_sources(&[
         (
@@ -697,7 +789,6 @@ unsafe extern "C" fn prepare_and_report(
     }
 }
 
-#[test]
 fn top_level_await_rejection_is_reported() {
     add_sources(&[
         ("main.js", "import './tla.js';"),
@@ -773,7 +864,6 @@ unsafe fn qjs_pending(function: *mut JSObject) -> Option<bool> {
 /// A module evaluation that is terminated, by an interrupt callback that returns false, rejects
 /// its promise with undefined and leaves no exception pending, as in SpiderMonkey; no more of the
 /// graph runs (Q37).
-#[test]
 fn terminated_evaluation() {
     add_sources(&[
         (
@@ -850,7 +940,6 @@ fn terminated_evaluation() {
 /// A module that runs after an asynchronous dependency, and is terminated, rejects with undefined,
 /// as do the modules that import it; the other modules waiting for that dependency still run, as
 /// in SpiderMonkey (Q37).
-#[test]
 fn terminated_async_evaluation() {
     add_sources(&[
         ("dependency.js", "await null;"),
@@ -919,7 +1008,6 @@ fn terminated_async_evaluation() {
 /// While only built-ins run, `ModuleEvaluate` leaves a requested interrupt pending, as SpiderMonkey
 /// checks for interrupts only in script and Servo expects the evaluation to succeed (Q36, Q37):
 /// only module code is terminated.
-#[test]
 fn module_evaluation_defers_interrupts() {
     add_sources(&[("plain.js", "globalThis.plainRan = true;")]);
     with_realm(|cx| unsafe {
@@ -952,7 +1040,6 @@ fn module_evaluation_defers_interrupts() {
 /// An asynchronous module subscribes to its body's promise with PerformPromiseThen, as in the
 /// spec: without looking up the promise's `constructor`, a getter that could run script after a
 /// termination (Q37).
-#[test]
 fn async_module_does_not_look_up_constructor() {
     add_sources(&[
         ("awaiting.js", "await null;\nglobalThis.awaited = true;"),
@@ -985,7 +1072,6 @@ fn async_module_does_not_look_up_constructor() {
     });
 }
 
-#[test]
 fn json_modules() {
     add_sources(&[
         ("main.js", "import data from './data.json' with { type: 'json' };\nexport const second = data.list[1];\nexport { default as raw } from './data.json' with { type: 'json' };"),
@@ -1057,7 +1143,6 @@ fn json_modules() {
     });
 }
 
-#[test]
 fn compile_and_link_errors() {
     add_sources(&[
         (
@@ -1067,15 +1152,17 @@ fn compile_and_link_errors() {
         ("dep.js", "export const present = 1;"),
     ]);
     with_realm(|cx| unsafe {
-        // Syntax error.
-        let options = CompileOptionsWrapper::new(cx, c"https://test/syntax.js".to_owned(), 1);
-        let bad = CompileModule1(
-            cx,
-            options.ptr,
-            &mut transform_str_to_source_text("export let = ;"),
-        );
-        assert!(bad.is_null());
-        assert!(pending_exception(cx).is_object());
+        // Syntax error, which a compilation to a stencil gives before any instantiation.
+        let source = "export let = ;";
+        let bad = if MODE.get() == Mode::Compile {
+            compile(cx, &url("syntax.js"), source, ModuleType::JavaScript).is_null()
+        } else {
+            let options = CompileOptionsWrapper::new(cx, c"https://test/syntax.js".to_owned(), 1);
+            compile_to_stencil(cx, &options, source, MODE.get()).is_null()
+        };
+        assert!(bad);
+        let error = pending_exception(cx);
+        assert_eq!(error_name(cx, error), "SyntaxError");
 
         // Missing export.
         rooted!(&in(cx) let root = load_graph(cx, &url("main.js")));
@@ -1116,11 +1203,7 @@ unsafe fn link_and_get(
 /// `x` reaches `both.js` through two star exports, which re-export bindings of `lib.js` under that
 /// name. The names of `both.js`'s namespace, and the value of `x` or the name and message of the
 /// error importing it throws.
-fn star_export_of_bindings(
-    first: &str,
-    second: &str,
-    stencils: bool,
-) -> (String, Result<i32, String>) {
+fn star_export_of_bindings(first: &str, second: &str, mode: Mode) -> (String, Result<i32, String>) {
     add_sources(&[
         ("lib.js", "export const a = 1, b = 2;"),
         (
@@ -1144,7 +1227,7 @@ fn star_export_of_bindings(
             "import { x } from './both.js';\nexport const value = x;",
         ),
     ]);
-    LOADER.with(|l| l.borrow_mut().stencils = stencils);
+    MODE.set(mode);
     let mut result = None;
     with_realm(|cx| unsafe {
         let keys = link_and_get(cx, &url("keys.js"), c"keys").unwrap();
@@ -1163,7 +1246,7 @@ fn star_export_of_bindings(
 /// module's local exports must tell apart, and not when they resolve to the same binding.
 #[test]
 fn star_exports_of_stencils() {
-    let ambiguous = star_export_of_bindings("a", "b", false);
+    let ambiguous = star_export_of_bindings("a", "b", Mode::Compile);
     assert_eq!(
         ambiguous,
         (
@@ -1171,14 +1254,18 @@ fn star_exports_of_stencils() {
             Err("SyntaxError: export 'x' in module 'https://test/both.js' is ambiguous".to_owned())
         )
     );
-    assert_eq!(star_export_of_bindings("a", "b", true), ambiguous);
-
-    let same = star_export_of_bindings("a", "a", false);
+    let same = star_export_of_bindings("a", "a", Mode::Compile);
     assert_eq!(same, ("shared,x".to_owned(), Ok(1)));
-    assert_eq!(star_export_of_bindings("a", "a", true), same);
+    for mode in [Mode::Stencil, Mode::OwnRuntime] {
+        assert_eq!(
+            star_export_of_bindings("a", "b", mode),
+            ambiguous,
+            "{mode:?}"
+        );
+        assert_eq!(star_export_of_bindings("a", "a", mode), same, "{mode:?}");
+    }
 }
 
-#[test]
 fn import_attributes() {
     add_sources(&[
         (
@@ -1191,9 +1278,8 @@ fn import_attributes() {
         ),
     ]);
     with_realm(|cx| unsafe {
-        let options = CompileOptionsWrapper::new(cx, c"https://test/main.js".to_owned(), 1);
         let source = LOADER.with(|l| l.borrow().sources[&url("main.js")].clone());
-        rooted!(&in(cx) let root = CompileModule1(cx, options.ptr, &mut transform_str_to_source_text(&source)));
+        rooted!(&in(cx) let root = compile(cx, &url("main.js"), &source, ModuleType::JavaScript));
         assert!(!root.get().is_null());
         for (i, module_type) in [
             ModuleType::CSS,
@@ -1211,9 +1297,8 @@ fn import_attributes() {
         }
 
         // Like SpiderMonkey: an unsupported key fails the load with a SyntaxError.
-        let options = CompileOptionsWrapper::new(cx, c"https://test/bad.js".to_owned(), 1);
         let source = LOADER.with(|l| l.borrow().sources[&url("bad.js")].clone());
-        rooted!(&in(cx) let bad = CompileModule1(cx, options.ptr, &mut transform_str_to_source_text(&source)));
+        rooted!(&in(cx) let bad = compile(cx, &url("bad.js"), &source, ModuleType::JavaScript));
         rooted!(&in(cx) let promise = load_requested(cx, bad.get()));
         assert_eq!(promise_state(promise.get()), qjs::JS_PROMISE_REJECTED);
         rooted!(&in(cx) let mut reason = UndefinedValue());
@@ -1233,7 +1318,6 @@ fn import_attributes() {
     });
 }
 
-#[test]
 fn dynamic_import() {
     add_sources(&[
         (
@@ -1328,7 +1412,6 @@ unsafe extern "C" fn release_private(private: *const Value) {
     SCRIPT_PRIVATE_REFS.with(|r| *r.borrow_mut().entry(private_id(&*private)).or_default() -= 1);
 }
 
-#[test]
 fn script_privates() {
     with_realm(|cx| unsafe {
         let rt = jsapi::JS_GetRuntime(cx.raw_cx());
@@ -1406,9 +1489,41 @@ fn script_privates() {
         .with(|r| assert_eq!(*r.borrow(), HashMap::from([(5, 0), (6, 0), (1, 0), (2, 0)])));
 }
 
+/// Stack positions and function source are those of the module's text.
+fn positions_and_source() {
+    add_sources(&[(
+        "positions.js",
+        "// first line\n\n\
+         export function where() {\n  return new Error('here').stack;\n}\n\
+         export class Point { constructor(x) { this.x = x; } }\n\
+         export const stack = where();\n\
+         export const caught = (() => { try { null.x; } catch (e) { return e.stack; } })();\n\
+         export const text = where.toString() + '|' + Point.toString() + '|' + (() => 1).toString();",
+    )]);
+    with_realm(|cx| unsafe {
+        let url = url("positions.js");
+        rooted!(&in(cx) let root = load_graph(cx, &url));
+        assert!(ModuleLink(cx, root.handle()));
+        rooted!(&in(cx) let mut promise = UndefinedValue());
+        assert!(ModuleEvaluate(cx, root.handle(), promise.handle_mut()));
+        let ns = namespace(cx, &url);
+        let values =
+            [c"stack", c"caught", c"text"].map(|name| string(get(cx, ns, name).to_string()));
+        assert_eq!(
+            values,
+            [
+                format!("    at where ({url}:4:19)\n    at <anonymous> ({url}:7:27)\n"),
+                format!("    at <anonymous> ({url}:8:42)\n    at <anonymous> ({url}:8:80)\n"),
+                "function where() {\n  return new Error('here').stack;\n}|\
+                 class Point { constructor(x) { this.x = x; } }|() => 1"
+                    .to_owned(),
+            ]
+        );
+    });
+}
+
 /// The global of a referrer is that of the realm its code was compiled in, not the current one
 /// (Q35): Servo's HostLoadImportedModule takes the settings object from it.
-#[test]
 fn global_from_script() {
     with_realm(|cx| unsafe {
         let global_a = jsapi::CurrentGlobalOrNull(cx.raw_cx());
@@ -1428,14 +1543,7 @@ fn global_from_script() {
         rooted!(&in(cx) let module_script_a: *mut JSScript = jsapi::GetModuleScript(h(&module)));
         assert!(!module_script_a.get().is_null());
 
-        let options = RealmOptions::default();
-        rooted!(&in(cx) let global_b = JS_NewGlobalObject(
-            cx,
-            &SIMPLE_GLOBAL_CLASS,
-            ptr::null_mut(),
-            OnNewGlobalHookOption::FireOnNewGlobalHook,
-            &*options,
-        ));
+        rooted!(&in(cx) let global_b = new_global(cx));
         let mut realm = mozjs::realm::AutoRealm::new_from_handle(cx, global_b.handle());
         let cx = &mut *realm;
         let options = CompileOptionsWrapper::new(cx, CString::new(url("classic-b.js")).unwrap(), 1);
@@ -1455,5 +1563,105 @@ fn global_from_script() {
             jsapi::JS_GetGlobalFromScript(script_b.get()),
             global_b.get()
         );
+    });
+}
+
+/// Imports, namespace imports, indirect and star exports, top-level await, import.meta, import(),
+/// and code that keeps constants: a tagged template, a regexp, a BigInt, private fields.
+const APP: &[(&str, &str)] = &[
+    (
+        "app.js",
+        "import { counter, bump } from './state.js';\n\
+         import * as util from './util.js';\n\
+         import label, { tag } from './view.js';\n\
+         export * from './util.js';\n\
+         export { tag as viewTag } from './view.js';\n\
+         const rounds = await Promise.resolve(3);\n\
+         for (let i = 0; i < rounds; i++) bump();\n\
+         export const summary = `${label} ${tag`a${counter}b`} ${util.twice(counter)} \
+         ${new util.Box(util.big).v} ${'aab'.replace(util.re, 'c')} ${import.meta.url}`;\n\
+         export const later = import('./later.js');",
+    ),
+    (
+        "state.js",
+        "export let counter = 0;\nexport function bump() { return ++counter; }",
+    ),
+    (
+        "util.js",
+        "export const twice = n => n * 2;\n\
+         export class Box { #v; constructor(v) { this.#v = v; } get v() { return String(this.#v); } }\n\
+         export const big = 2n ** 70n;\n\
+         export const re = /a+b/g;\n\
+         export function* ids() { yield 1; }",
+    ),
+    (
+        "view.js",
+        "export default 'view';\n\
+         export function tag(strings, ...values) { return strings.raw.join('|') + values.join(','); }",
+    ),
+];
+
+/// Loads, links and evaluates `app.js`: its `summary`.
+unsafe fn run_app(cx: &mut JSContext) -> String {
+    let app = url("app.js");
+    rooted!(&in(cx) let root = load_graph(cx, &app));
+    assert!(ModuleLink(cx, root.handle()));
+    rooted!(&in(cx) let mut promise = UndefinedValue());
+    assert!(ModuleEvaluate(cx, root.handle(), promise.handle_mut()));
+    run_jobs(cx);
+    assert_eq!(
+        promise_state(promise.get().to_object()),
+        qjs::JS_PROMISE_FULFILLED
+    );
+    let ns = namespace(cx, &app);
+    string(get(cx, ns, c"summary").to_string())
+}
+
+/// Modules compiled to stencils in the realm that instantiates them, as Servo's bytecode cache
+/// does, are the instances of their stencils there. Once they are linked and evaluated and their
+/// collections end, as when the cache encodes them after the load, the stencils' bytecode is that
+/// of the code as it was compiled: the encodings, which cannot compile, have the bytes of a
+/// compilation in a runtime of its own. Instantiated again here, or decoded in another realm, the
+/// stencils give new modules with state of their own, which run the same way.
+#[test]
+fn stencils_of_evaluated_modules() {
+    add_sources(APP);
+    MODE.set(Mode::Stencil);
+    let expected = format!("view a|b3 6 1180591620717411303424 c {}", url("app.js"));
+    with_realm(|cx| unsafe {
+        assert_eq!(run_app(cx), expected);
+        let mut encodings = Vec::new();
+        for (name, source) in APP {
+            let url = url(name);
+            let stencil = LOADER.with(|l| *l.borrow().stencils[&url]);
+            let failure = Err(jsapi::JS::TranscodeResult::Failure);
+            assert_eq!(encode_written(stencil), failure, "{url}");
+            jsapi::AbortCollectingDelazifications1(record(&url));
+            let bytes = encode_written(stencil).unwrap();
+            let options = CompileOptionsWrapper::new(cx, CString::new(url.as_str()).unwrap(), 1);
+            let own = compile_to_stencil(cx, &options, source, Mode::OwnRuntime);
+            assert_eq!(Ok(&bytes), encode(cx, *own).as_ref(), "{url}");
+            assert_eq!(Ok(&bytes), encode(cx, stencil).as_ref(), "{url}");
+            encodings.push((url, bytes));
+        }
+
+        // A graph of new modules: `bump` counts from 0 again.
+        LOADER.with(|l| {
+            let mut l = l.borrow_mut();
+            l.modules.clear();
+            l.reuse_stencils = true;
+        });
+        assert_eq!(run_app(cx), expected);
+
+        rooted!(&in(cx) let other = new_global(cx));
+        let mut realm = mozjs::realm::AutoRealm::new_from_handle(cx, other.handle());
+        let cx = &mut *realm;
+        for (url, bytes) in &encodings {
+            let options = CompileOptionsWrapper::new(cx, CString::new(url.as_str()).unwrap(), 1);
+            let decoded = decode(cx, &options, bytes).unwrap();
+            LOADER.with(|l| l.borrow_mut().stencils.insert(url.clone(), decoded));
+        }
+        LOADER.with(|l| l.borrow_mut().modules.clear());
+        assert_eq!(run_app(cx), expected);
     });
 }

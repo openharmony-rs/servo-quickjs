@@ -41506,6 +41506,7 @@ static int JS_WriteFunctionTag(BCWriterState *s, JSValueConst obj)
 static int JS_WriteModule(BCWriterState *s, JSValueConst obj)
 {
     JSModuleDef *m = JS_VALUE_GET_PTR(obj);
+    JSValueConst func_obj;
     int i;
 
     bc_put_u8(s, BC_TAG_MODULE);
@@ -41551,7 +41552,19 @@ static int JS_WriteModule(BCWriterState *s, JSValueConst obj)
 
     bc_put_u8(s, m->has_tla);
 
-    if (JS_WriteObjectRec(s, m->func_obj))
+    /* Servo: once linked, a JavaScript module's function is a closure of its code,
+       which is written as it was compiled: nothing that linking or evaluation
+       changes is in the bytecode (Q89) */
+    func_obj = m->func_obj;
+    if (JS_VALUE_GET_TAG(func_obj) == JS_TAG_OBJECT &&
+        js_class_has_bytecode(JS_VALUE_GET_OBJ(func_obj)->class_id))
+        func_obj = JS_MKPTR(JS_TAG_FUNCTION_BYTECODE,
+                            JS_VALUE_GET_OBJ(func_obj)->u.func.function_bytecode);
+    if (!m->init_func && JS_VALUE_GET_TAG(func_obj) != JS_TAG_FUNCTION_BYTECODE) {
+        JS_ThrowTypeError(s->ctx, "module without code");
+        goto fail;
+    }
+    if (JS_WriteObjectRec(s, func_obj))
         goto fail;
     return 0;
  fail:
@@ -66113,6 +66126,16 @@ void JS_DetachModule(JSContext *ctx, JSModuleDef *m)
     m->link.prev = NULL;
     m->link.next = NULL;
     JS_FreeValue(ctx, JS_MKPTR(JS_TAG_MODULE, m));
+}
+
+/* Servo: puts a detached module back on the list of 'ctx', the context it was
+   compiled in, which keeps it from then on (Q89) */
+void JS_AttachModule(JSContext *ctx, JSModuleDef *m)
+{
+    if (m->link.next)
+        return;
+    list_add_tail(&m->link, &ctx->loaded_modules);
+    JS_DupValue(ctx, JS_MKPTR(JS_TAG_MODULE, m));
 }
 
 /* Sets the module of every unresolved request reachable from 'm'. A module is
