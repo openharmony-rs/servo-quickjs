@@ -42403,6 +42403,11 @@ static JSValue JS_ReadModuleRec(BCReaderState *s)
             if (JS_IsException(val))
                 goto fail;
             rme->attributes = val;
+            /* Servo: without a prototype, as the parser makes them, so that the
+               host's lookup of 'type' sees only the attributes (Q91) */
+            if (JS_IsObject(val) &&
+                JS_SetPrototypeInternal(ctx, val, JS_NULL, TRUE) < 0)
+                goto fail;
         }
     }
 
