@@ -1280,6 +1280,12 @@ typedef void JSScriptHostDataFinalizer(JSRuntime *rt, void *data);
 void JS_SetScriptHostDataFinalizer(JSRuntime *rt, JSScriptHostDataFinalizer *finalizer);
 int JS_SetScriptHostData(JSValueConst script, void *data);
 void *JS_GetScriptHostData(JSValueConst script);
+/* Servo: the code that the record of 'script' (a script's code or any function of it,
+   eval or Function code it made, or a module) was made for: the module
+   (JS_TAG_MODULE) or the script's top-level code (JS_TAG_FUNCTION_BYTECODE), not
+   counted; JS_UNDEFINED for other values and once the script's top-level code is
+   freed (Q93). */
+JSValue JS_GetScriptRecordCode(JSValueConst script);
 /* Servo: scripts as the host's referrers. JS_GetActiveScript() returns the code
    (JS_TAG_FUNCTION_BYTECODE) of the innermost scripted frame, or JS_UNDEFINED;
    JS_GetModuleScript() the code of a JavaScript module, or JS_UNDEFINED;

@@ -61,6 +61,8 @@ pub(crate) unsafe fn JS_NewContext(
     cx as *mut root::JSContext
 }
 
+/// # Safety
+/// As in SpiderMonkey: `raw` is the calling thread's context, which nothing uses afterwards.
 pub(crate) unsafe fn JS_DestroyContext(raw: *mut root::JSContext) {
     // Finalizers reach the `Cx` through `current()` until the end, so it is only borrowed shared
     // until then, and freed last.
@@ -70,6 +72,7 @@ pub(crate) unsafe fn JS_DestroyContext(raw: *mut root::JSContext) {
     }
     super::free_microtasks(cx);
     super::free_debuggers(cx);
+    super::stencil::detach_live_stencils(cx.rt);
     append_memory_stats_at(cx, "before_drain");
     cx.drain_pool((0, 0));
     append_memory_stats_at(cx, "after_drain");
@@ -293,12 +296,25 @@ pub(crate) unsafe fn JS_GC(cx: *mut root::JSContext, reason: root::JS::GCReason)
     if roots {
         q::JS_SetGCRootsHook(rt, Some(record_root), ptr::null_mut());
     }
-    q::JS_RunGC(rt);
+    full_gc(rt);
     if roots {
         q::JS_SetGCRootsHook(rt, None, ptr::null_mut());
         print_roots(cx);
     }
     print_gc_stats(rt);
+}
+
+/// The full collection that every JSAPI call that collects makes (`JS_GC`, `NonIncrementalGC`,
+/// `StartIncrementalGC`, `SetLowMemoryState`): the code that stencils of other threads left to
+/// this runtime goes first (`tidy_stencils`), so that it is collected too. QuickJS's own
+/// collections, which allocations start, do not tidy: they run inside an allocation, where code
+/// must not be freed.
+///
+/// # Safety
+/// `rt` is the calling thread's runtime, outside a collection.
+pub(crate) unsafe fn full_gc(rt: *mut q::JSRuntime) {
+    super::stencil::tidy_stencils(rt);
+    q::JS_RunGC(rt);
 }
 
 fn gc_stats_mode() -> Option<&'static str> {
