@@ -1188,6 +1188,20 @@ JS_BOOL JS_IsCModule(JSModuleDef *m);
 /* Servo: the first module of 'ctx' named 'name' (the file name of its code), like
    import.meta and import() find the calling module, or NULL */
 JSModuleDef *JS_FindLoadedModule(JSContext *ctx, JSAtom name);
+/* Servo: takes 'm' off the list of modules of 'ctx' (JS_FindLoadedModule()) and
+   frees the list's reference, so that 'm' goes with its last other reference, at
+   once if there is none (a module of JS_NewCModule()).
+   - 'm' is a live module of 'ctx'.
+   - Call it outside a resolver callback, linking or evaluation: JS_LinkModule()
+     resolves the requests and creates the functions while 'm' is unlinked.
+   - Not checked, a use after free if broken: no request of another module
+     points to 'm', also after a failed link, as requests hold no reference.
+   - Not checked, a use after free if broken: 'm' is not run afterwards, as
+     JS_EvalFunction() goes on with the list's reference, nor given to a
+     resolver.
+   - A module that is linked, or being linked or evaluated, stays on the list,
+     and a second call on a live module does nothing. */
+void JS_DetachModule(JSContext *ctx, JSModuleDef *m);
 /* Servo: the file name of a compiled script (JS_TAG_FUNCTION_BYTECODE), or
    JS_ATOM_NULL */
 JSAtom JS_GetScriptFileName(JSContext *ctx, JSValueConst script);

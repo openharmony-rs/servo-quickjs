@@ -21,7 +21,7 @@ use mozjs::jsval::{JSVal, PrivateValue, UndefinedValue};
 use mozjs::offthread::{compile_to_stencil_offthread, CompilationResult, FrontendContext};
 use mozjs::rooted;
 use mozjs::rust::wrappers2::{
-    Compile1, ConvertFrontendErrorsToRuntimeErrors, InstantiateGlobalStencil,
+    Compile1, CompileModule1, ConvertFrontendErrorsToRuntimeErrors, InstantiateGlobalStencil,
     JS_ClearPendingException, JS_ExecuteScript, JS_GetPendingException, JS_NewGlobalObject,
     JS_SetProperty,
 };
@@ -218,6 +218,57 @@ fn failures_that_compile_here_throw_their_message() {
         // QuickJS's parser throws a SyntaxError when it runs out of stack.
         let check = "e instanceof SyntaxError && e.message === 'stack overflow'";
         assert!(eval(cx, global, check).to_boolean());
+    });
+}
+
+/// Compiles the module `source` with a frontend context whose stack quota it overruns and converts
+/// the failure here, into a global `e`, which must be the SyntaxError of the stack.
+unsafe fn convert_stack_overflow(
+    cx: &mut JSContext,
+    global: SafeHandleObject,
+    options: &CompileOptionsWrapper,
+    source: &str,
+) {
+    let fc = FrontendContext::new();
+    fc.set_stack_quota(4 * 1024);
+    let owning = OwningCompileOptionsWrapper::new_for_fc(&fc, options.ptr);
+    let mut text = transform_str_to_source_text(source);
+    let stencil = jsapi::CompileModuleScriptToStencil2(*fc, owning.read_only(), &mut text);
+    assert!(stencil.mRawPtr.is_null());
+    ConvertFrontendErrorsToRuntimeErrors(cx, *fc, owning.read_only());
+    take_exception(cx, global, "e");
+    let check = "e instanceof SyntaxError && e.message === 'stack overflow'";
+    assert!(eval(cx, global, check).to_boolean());
+}
+
+/// The number of functions that the runtime of `cx` holds after a collection.
+unsafe fn functions(cx: &mut JSContext) -> i64 {
+    let rt = jsapi::JS_GetRuntime(cx.raw_cx()) as *mut mozjs::qjs::JSRuntime;
+    mozjs::quickjs::drain_autorelease_pool();
+    mozjs::qjs::JS_RunGC(rt);
+    let mut usage = std::mem::zeroed::<mozjs::qjs::JSMemoryUsage>();
+    mozjs::qjs::JS_ComputeMemoryUsage(rt, &mut usage);
+    usage.js_func_count
+}
+
+/// A module that fails in a frontend context and compiles here, where
+/// `ConvertFrontendErrorsToRuntimeErrors` compiles it again to throw the frontend's error: the
+/// module compiled here goes with it (patch Q92), and its function too. That the module compiles
+/// here is checked first.
+#[test]
+fn modules_that_compile_here_leave_nothing() {
+    with_global(|cx, global| unsafe {
+        let nested = format!("{}1{}", "(".repeat(100), ")".repeat(100));
+        let module = format!("export const answer = {nested};");
+        let here = options(cx, "https://test/here.js", 1, false);
+        let compiled = CompileModule1(cx, here.ptr, &mut transform_str_to_source_text(&module));
+        assert!(!compiled.is_null());
+        let options = options(cx, "https://test/m.js", 1, false);
+        let before = functions(cx);
+        for _ in 0..4 {
+            convert_stack_overflow(cx, global, &options, &module);
+            assert_eq!(functions(cx), before);
+        }
     });
 }
 
