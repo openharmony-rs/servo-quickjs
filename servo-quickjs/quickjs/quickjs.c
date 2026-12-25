@@ -40919,6 +40919,9 @@ typedef struct BCWriterState {
     int sab_tab_size;
     /* list of referenced objects (used if allow_reference = TRUE) */
     JSObjectList object_list;
+    /* Servo: an atom's index could not be allocated, which most callers of
+       bc_put_atom() do not check (Q90) */
+    BOOL atom_failed;
 } BCWriterState;
 
 #ifdef DUMP_READ_OBJECT
@@ -41044,8 +41047,10 @@ static int bc_put_atom(BCWriterState *s, JSAtom atom)
     if (__JS_AtomIsTaggedInt(atom)) {
         v = (__JS_AtomToUInt32(atom) << 1) | 1;
     } else {
-        if (bc_atom_to_idx(s, &v, atom))
+        if (bc_atom_to_idx(s, &v, atom)) {
+            s->atom_failed = TRUE;
             return -1;
+        }
         v <<= 1;
     }
     bc_put_leb128(s, v);
@@ -41693,7 +41698,9 @@ static int JS_WriteObjectAtoms(BCWriterState *s)
         JSAtomStruct *p = rt->atom_array[s->idx_to_atom[i]];
         JS_WriteString(s, p);
     }
-    /* XXX: should check for OOM in above phase */
+    /* Servo: an atom table that could not grow is no table (Q90) */
+    if (dbuf_error(&s->dbuf))
+        goto fail;
 
     /* move the atoms at the start */
     /* XXX: could just append dbuf1 data, but it uses more memory if
@@ -41732,8 +41739,14 @@ uint8_t *JS_WriteObject2(JSContext *ctx, size_t *psize, JSValueConst obj,
 
     if (JS_WriteObjectRec(s, obj))
         goto fail;
-    if (JS_WriteObjectAtoms(s))
+    /* Servo: a write that could not allocate part of its output writes nothing:
+       a buffer that could not grow skipped what did not fit and went on (Q90) */
+    if (s->atom_failed)
         goto fail;
+    if (dbuf_error(&s->dbuf) || JS_WriteObjectAtoms(s)) {
+        JS_ThrowOutOfMemory(ctx);
+        goto fail;
+    }
     js_object_list_end(ctx, &s->object_list);
     js_free(ctx, s->atom_to_idx);
     js_free(ctx, s->idx_to_atom);
