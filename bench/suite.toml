@@ -1,0 +1,241 @@
+# The benchmark suite. Paths are relative to the corpus directory that `just bench-fetch` fills.
+# A workload evaluates its files in order, then calls the functions of `calls`; `__check()` gives
+# its result, which has to equal `expect`. `strings` and `numbers` become globals. With
+# `bytecode = true` it runs a second time from written bytecode, for the read phase.
+# Budget: 0.3 to 3 G instructions a workload. See HACKING.md, "Benchmarks".
+
+# Applications on public libraries, built by bench/apps/build.sh.
+# React 19: mount a dashboard on a DOM stub, then one state update.
+[[workload]]
+name = "apps/react-mount"
+files = ["apps/prelude.js", "apps/react-mount.js"]
+calls = ["mount", "update"]
+bytecode = true
+expect = "elements=792 len=31919 hash=8dc1858"
+
+# React 19: render the same dashboard to a string, twice.
+[[workload]]
+name = "apps/react-ssr"
+files = ["apps/prelude.js", "apps/react-ssr.js"]
+calls = ["render", "render2"]
+bytecode = true
+expect = "len=38750 hash=a0a0a513 len2=31875 hash2=a93b3046"
+
+# Vue 3 with templates compiled in the page.
+[[workload]]
+name = "apps/vue-template"
+files = ["apps/prelude.js", "apps/vue-template.js"]
+calls = ["mount", "update"]
+bytecode = true
+expect = "elements=792 len=32270 hash=a1434f15"
+
+# Vue 3 with render functions compiled at build time.
+[[workload]]
+name = "apps/vue-precompiled"
+files = ["apps/prelude.js", "apps/vue-precompiled.js"]
+calls = ["mount", "update"]
+bytecode = true
+expect = "elements=792 len=32474 hash=4fb44c43"
+
+# Babel standalone compiling a JSX file.
+[[workload]]
+name = "apps/babel-jsx"
+files = ["apps/prelude.js", "apps/babel-jsx.js"]
+calls = ["transformReact"]
+bytecode = true
+expect = "len=0 hash=811c9dc5 len2=14409 hash2=6fddf2fd"
+
+# Ant Design page: form, table, tabs, modal.
+[[workload]]
+name = "apps/antd"
+files = ["apps/prelude.js", "apps/antd.js"]
+calls = ["mount"]
+bytecode = true
+expect = "elements=178 len=10109 hash=4ba1c9a1 styles=39"
+
+# Element Plus full build and a page using it.
+[[workload]]
+name = "apps/element-plus"
+files = ["apps/prelude.js", "apps/element-plus.js"]
+calls = ["mount"]
+bytecode = true
+expect = "elements=308 len=18148 hash=e808dfd0 exports=539"
+
+# Loops of the kind that decode and build scene data, bench/kernels.
+[[workload]]
+name = "kernels/png_unfilter"
+files = ["kernels/kernels.js", "kernels/harness.js"]
+strings = { __only = "png_unfilter" }
+numbers = { __reps = 1 }
+calls = ["run"]
+expect = "png_unfilter=7738638/7738638"
+
+[[workload]]
+name = "kernels/str_to_bytes"
+files = ["kernels/kernels.js", "kernels/harness.js"]
+strings = { __only = "str_to_bytes" }
+numbers = { __reps = 2 }
+calls = ["run"]
+expect = "str_to_bytes=1048995/1048995"
+
+[[workload]]
+name = "kernels/base64_decode"
+files = ["kernels/kernels.js", "kernels/harness.js"]
+strings = { __only = "base64_decode" }
+numbers = { __reps = 3 }
+calls = ["run"]
+expect = "base64_decode=393662/393662"
+
+[[workload]]
+name = "kernels/mesh_partition"
+files = ["kernels/kernels.js", "kernels/harness.js"]
+strings = { __only = "mesh_partition" }
+numbers = { __reps = 1 }
+calls = ["run"]
+expect = "mesh_partition=180841/180841"
+
+[[workload]]
+name = "kernels/int_mix"
+files = ["kernels/kernels.js", "kernels/harness.js"]
+strings = { __only = "int_mix" }
+numbers = { __reps = 2 }
+calls = ["run"]
+expect = "int_mix=2067112392/-80009547"
+
+[[workload]]
+name = "kernels/nbody_objects"
+files = ["kernels/kernels.js", "kernels/harness.js"]
+strings = { __only = "nbody_objects" }
+numbers = { __reps = 3 }
+calls = ["run"]
+expect = "nbody_objects=152217647/164290202"
+
+[[workload]]
+name = "kernels/calls"
+files = ["kernels/kernels.js", "kernels/harness.js"]
+strings = { __only = "calls" }
+numbers = { __reps = 2 }
+calls = ["run"]
+expect = "calls=571369/571369"
+
+[[workload]]
+name = "kernels/tokenize"
+files = ["kernels/kernels.js", "kernels/harness.js"]
+strings = { __only = "tokenize" }
+numbers = { __reps = 3 }
+calls = ["run"]
+expect = "tokenize=2201249/2201249"
+
+[[workload]]
+name = "kernels/string_build"
+files = ["kernels/kernels.js", "kernels/harness.js"]
+strings = { __only = "string_build" }
+numbers = { __reps = 8 }
+calls = ["run"]
+expect = "string_build=764487/764487"
+
+[[workload]]
+name = "kernels/vnode_tree"
+files = ["kernels/kernels.js", "kernels/harness.js"]
+strings = { __only = "vnode_tree" }
+numbers = { __reps = 8 }
+calls = ["run"]
+expect = "vnode_tree=5462/5462"
+
+[[workload]]
+name = "kernels/reactive_map"
+files = ["kernels/kernels.js", "kernels/harness.js"]
+strings = { __only = "reactive_map" }
+numbers = { __reps = 150 }
+calls = ["run"]
+expect = "reactive_map=4250/4250"
+
+[[workload]]
+name = "kernels/mat4_mul"
+files = ["kernels/kernels.js", "kernels/harness.js"]
+strings = { __only = "mat4_mul" }
+numbers = { __reps = 1 }
+calls = ["run"]
+expect = "mat4_mul=-408/-408"
+
+[[workload]]
+name = "kernels/forof"
+files = ["kernels/forof.js", "kernels/harness.js"]
+calls = ["run"]
+expect = "forof_short=360180000/360180000 forof_break=375000/375000 forof_long=102187360/102187360 destructure=359820000/359820000 entries=674130320/674130320 spread_call=120540000/120540000"
+
+[[workload]]
+name = "kernels/inl"
+files = ["kernels/inl.js", "kernels/harness.js"]
+calls = ["run"]
+expect = "dot_call=543750/543750 dot_inline=543750/543750 set_call=45000150000/45000150000 set_inline=45000150000/45000150000 addscaled_call=268/268 addscaled_inline=268/268 clamp_call=36602192/36602192 clamp_inline=36602192/36602192 closure_call=48032/48032 closure_inline=48032/48032"
+
+[[workload]]
+name = "kernels/paeth"
+files = ["kernels/paeth.js", "kernels/harness.js"]
+calls = ["run"]
+expect = "paeth_call=3552/3552 paeth_inline=3552/3552"
+
+# Octane at the commit of bench/corpus.lock, with fixed iteration counts (bench/octane/driver.js).
+[[workload]]
+name = "octane/richards"
+files = ["octane/base.js", "octane/richards.js", "octane/driver.js"]
+strings = { __iters = "50" }
+calls = ["run"]
+expect = "Richards*50"
+
+[[workload]]
+name = "octane/deltablue"
+files = ["octane/base.js", "octane/deltablue.js", "octane/driver.js"]
+strings = { __iters = "26" }
+calls = ["run"]
+expect = "DeltaBlue*26"
+
+[[workload]]
+name = "octane/raytrace"
+files = ["octane/base.js", "octane/raytrace.js", "octane/driver.js"]
+strings = { __iters = "5" }
+calls = ["run"]
+expect = "RayTrace*5"
+
+[[workload]]
+name = "octane/splay"
+files = ["octane/base.js", "octane/splay.js", "octane/driver.js"]
+strings = { __iters = "100" }
+calls = ["run"]
+expect = "Splay*100"
+
+[[workload]]
+name = "octane/earley-boyer"
+files = ["octane/base.js", "octane/earley-boyer.js", "octane/driver.js"]
+strings = { __iters = "13,1" }
+calls = ["run"]
+expect = "Earley*13 Boyer*1"
+
+[[workload]]
+name = "octane/regexp"
+files = ["octane/base.js", "octane/regexp.js", "octane/driver.js"]
+strings = { __iters = "1" }
+calls = ["run"]
+expect = "RegExp*1"
+
+[[workload]]
+name = "octane/code-load"
+files = ["octane/base.js", "octane/code-load.js", "octane/driver.js"]
+strings = { __iters = "150,8" }
+calls = ["run"]
+expect = "CodeLoadClosure*150 CodeLoadJQuery*8"
+
+[[workload]]
+name = "octane/typescript"
+files = ["octane/base.js", "octane/typescript.js", "octane/typescript-input.js", "octane/typescript-compiler.js", "octane/driver.js"]
+strings = { __iters = "1" }
+calls = ["run"]
+expect = "Typescript*1"
+
+[[workload]]
+name = "octane/pdfjs"
+files = ["octane/base.js", "octane/pdfjs.js", "octane/driver.js"]
+strings = { __iters = "1" }
+calls = ["run"]
+expect = "PdfJS*1"
