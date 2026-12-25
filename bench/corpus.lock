@@ -1,0 +1,2 @@
+# Third-party benchmark sources that `just bench-fetch` downloads: name, repository, commit.
+octane https://github.com/chromium/octane.git 570ad1ccfe86e3eecba0636c8f932ac08edec517

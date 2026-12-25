@@ -1,0 +1,17 @@
+{
+  "name": "servo-quickjs-bench-apps",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Deterministic application workloads for the QuickJS benchmark suite",
+  "dependencies": {
+    "@babel/standalone": "8.1.9",
+    "@vue/compiler-dom": "3.5.48",
+    "antd": "6.7.4",
+    "element-plus": "2.14.10",
+    "esbuild": "0.28.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "vue": "3.5.48"
+  }
+}
