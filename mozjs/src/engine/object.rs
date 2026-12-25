@@ -36,6 +36,7 @@ const CLASS_BOOLEAN: q::JSClassID = 6;
 const CLASS_ARGUMENTS: q::JSClassID = 8;
 const CLASS_MAPPED_ARGUMENTS: q::JSClassID = 9;
 const CLASS_DATE: q::JSClassID = 10;
+const CLASS_BOUND_FUNCTION: q::JSClassID = 14;
 const CLASS_REGEXP: q::JSClassID = 18;
 const CLASS_ARRAY_BUFFER: q::JSClassID = 19;
 const CLASS_SHARED_ARRAY_BUFFER: q::JSClassID = 20;
@@ -911,6 +912,22 @@ pub(crate) unsafe fn IsConstructor(obj: *mut root::JSObject) -> bool {
     q::JS_IsConstructor(super::current().base_ctx, obj_val(obj)) != 0
 }
 
+/// `obj` as a `JSFunction`, or null if it is not one. As in SpiderMonkey, a Proxy (even a callable
+/// one), a bound function and a callable object of a SpiderMonkey class are not `JSFunction`s.
+pub(crate) unsafe fn JS_GetObjectFunction(obj: *mut root::JSObject) -> *mut root::JSFunction {
+    if obj.is_null() {
+        return ptr::null_mut();
+    }
+    let v = obj_val(obj);
+    if matches!(q::JS_GetClassID(v), CLASS_PROXY | CLASS_BOUND_FUNCTION)
+        || object_data(obj).is_some()
+        || q::JS_IsFunction(super::current().base_ctx, v) == 0
+    {
+        return ptr::null_mut();
+    }
+    obj as *mut root::JSFunction
+}
+
 pub(crate) unsafe fn JS_ValueToFunction(
     cx: *mut root::JSContext,
     v: root::JS::HandleValue,
@@ -996,6 +1013,25 @@ pub(crate) unsafe fn JS_GetFunctionArity(fun: *mut root::JSFunction) -> u16 {
     q::JS_ToUint32(cx.qctx(), &mut n, v);
     q::JS_FreeValueRT(cx.rt, v);
     n.min(u16::MAX as u32) as u16
+}
+
+/// The script of a function written in JavaScript, or null for a native function. QuickJS has no
+/// lazy scripts, so every scripted function has its bytecode.
+pub(crate) unsafe fn JS_GetFunctionScript(
+    cx: *mut root::JSContext,
+    fun: root::JS::HandleFunction,
+) -> *mut root::JSScript {
+    let cx = Cx::from_raw(cx);
+    let fun = *fun.ptr;
+    if fun.is_null() {
+        return ptr::null_mut();
+    }
+    let script = q::JS_GetFunctionScript(obj_val(fun.cast()));
+    if script.tag() != q::JS_TAG_FUNCTION_BYTECODE {
+        return ptr::null_mut();
+    }
+    let script = cx.retain(JSVal::from_qjs(script));
+    script.asBits_ as usize as *mut root::JSScript
 }
 
 pub(crate) unsafe fn GetFunctionRealm(
