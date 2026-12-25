@@ -22,13 +22,13 @@ use mozjs::jsval::{Int32Value, JSVal, PrivateValue, UndefinedValue};
 use mozjs::qjs;
 use mozjs::rooted;
 use mozjs::rust::wrappers2::{
-    CompileJsonModule1, CompileModule1, GetModuleNamespace, GetRequestedModuleType,
-    JS_GetPendingException, JS_NewGlobalObject, LoadRequestedModules1, ModuleEvaluate, ModuleLink,
-    ThrowOnModuleEvaluationFailure,
+    CompileJsonModule1, CompileModule1, CompileModuleScriptToStencil, GetModuleNamespace,
+    GetRequestedModuleType, InstantiateModuleStencil, JS_GetPendingException, JS_NewGlobalObject,
+    LoadRequestedModules1, ModuleEvaluate, ModuleLink, ThrowOnModuleEvaluationFailure,
 };
 use mozjs::rust::{
     transform_str_to_source_text, CompileOptionsWrapper, JSEngine, JSEngineHandle, RealmOptions,
-    Runtime, SIMPLE_GLOBAL_CLASS,
+    Runtime, Stencil, SIMPLE_GLOBAL_CLASS,
 };
 
 const BASE: &str = "https://test/";
@@ -49,6 +49,9 @@ struct Loader {
     import_promises: Vec<Box<Heap<*mut JSObject>>>,
     /// Rejection tracker calls: (promise, handled).
     rejections: Vec<(*mut c_void, bool)>,
+    /// Whether JavaScript modules are compiled to stencils and instantiated from them, as Servo
+    /// does for its bytecode cache, instead of compiled with `CompileModule1`.
+    stencils: bool,
 }
 
 thread_local!(static LOADER: RefCell<Loader> = RefCell::new(Loader::default()));
@@ -112,8 +115,25 @@ unsafe fn compile(
 ) -> *mut JSObject {
     let options = CompileOptionsWrapper::new(cx, CString::new(url).unwrap(), 1);
     let mut text = transform_str_to_source_text(source);
+    let stencils = LOADER.with(|l| l.borrow().stencils);
     let record = match module_type {
         ModuleType::JSON => CompileJsonModule1(cx, options.ptr, &mut text),
+        _ if stencils => {
+            let stencil =
+                Stencil::from_raw(CompileModuleScriptToStencil(cx, options.ptr, &mut text));
+            if stencil.is_null() {
+                return ptr::null_mut();
+            }
+            let base = &(*options.ptr)._base;
+            let instantiate_options = jsapi::InstantiateOptions {
+                skipFilenameValidation: base.skipFilenameValidation_,
+                hideScriptFromDebugger: base.hideScriptFromDebugger_,
+                deferDebugMetadata: base.deferDebugMetadata_,
+                eagerDelazificationStrategy_: base.eagerDelazificationStrategy_,
+                eagerBaselineStrategy_: base.eagerBaselineStrategy_,
+            };
+            InstantiateModuleStencil(cx, &instantiate_options, *stencil, ptr::null_mut())
+        }
         _ => CompileModule1(cx, options.ptr, &mut text),
     };
     if record.is_null() {
@@ -1070,6 +1090,92 @@ fn compile_and_link_errors() {
         assert!(!ModuleEvaluate(cx, root.handle(), promise.handle_mut()));
         pending_exception(cx);
     });
+}
+
+/// Links and evaluates the module at `url`: the value of its export `name`, or the error that
+/// linking threw.
+unsafe fn link_and_get(
+    cx: &mut JSContext,
+    url: &str,
+    name: &std::ffi::CStr,
+) -> Result<JSVal, JSVal> {
+    rooted!(&in(cx) let root = load_graph(cx, url));
+    if !ModuleLink(cx, root.handle()) {
+        return Err(pending_exception(cx));
+    }
+    rooted!(&in(cx) let mut promise = UndefinedValue());
+    assert!(ModuleEvaluate(cx, root.handle(), promise.handle_mut()));
+    assert_eq!(
+        promise_state(promise.get().to_object()),
+        qjs::JS_PROMISE_FULFILLED
+    );
+    let ns = namespace(cx, url);
+    Ok(get(cx, ns, name))
+}
+
+/// `x` reaches `both.js` through two star exports, which re-export bindings of `lib.js` under that
+/// name. The names of `both.js`'s namespace, and the value of `x` or the name and message of the
+/// error importing it throws.
+fn star_export_of_bindings(
+    first: &str,
+    second: &str,
+    stencils: bool,
+) -> (String, Result<i32, String>) {
+    add_sources(&[
+        ("lib.js", "export const a = 1, b = 2;"),
+        (
+            "first.js",
+            &format!("export {{ {first} as x }} from './lib.js';"),
+        ),
+        (
+            "second.js",
+            &format!("export {{ {second} as x }} from './lib.js';"),
+        ),
+        (
+            "both.js",
+            "export * from './first.js';\nexport * from './second.js';\nexport const shared = 1;",
+        ),
+        (
+            "keys.js",
+            "import * as ns from './both.js';\nexport const keys = Object.keys(ns).join();",
+        ),
+        (
+            "named.js",
+            "import { x } from './both.js';\nexport const value = x;",
+        ),
+    ]);
+    LOADER.with(|l| l.borrow_mut().stencils = stencils);
+    let mut result = None;
+    with_realm(|cx| unsafe {
+        let keys = link_and_get(cx, &url("keys.js"), c"keys").unwrap();
+        let keys = string(keys.to_string());
+        let value = match link_and_get(cx, &url("named.js"), c"value") {
+            Ok(value) => Ok(value.to_int32()),
+            Err(error) => Err(format!("{}: {}", error_name(cx, error), message(cx, error))),
+        };
+        result = Some((keys, value));
+    });
+    result.unwrap()
+}
+
+/// Modules instantiated from stencils link as compiled ones: star exports of the same name are
+/// ambiguous when they resolve to different bindings of one module, which the bytecode of the
+/// module's local exports must tell apart, and not when they resolve to the same binding.
+#[test]
+fn star_exports_of_stencils() {
+    let ambiguous = star_export_of_bindings("a", "b", false);
+    assert_eq!(
+        ambiguous,
+        (
+            "shared".to_owned(),
+            Err("SyntaxError: export 'x' in module 'https://test/both.js' is ambiguous".to_owned())
+        )
+    );
+    assert_eq!(star_export_of_bindings("a", "b", true), ambiguous);
+
+    let same = star_export_of_bindings("a", "a", false);
+    assert_eq!(same, ("shared,x".to_owned(), Ok(1)));
+    assert_eq!(star_export_of_bindings("a", "a", true), same);
 }
 
 #[test]
