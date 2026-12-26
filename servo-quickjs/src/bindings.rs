@@ -216,6 +216,12 @@ unsafe extern "C" {
     pub fn JS_UpdateStackTop(rt: *mut JSRuntime);
 }
 unsafe extern "C" {
+    pub fn JS_GetStackLimit(rt: *mut JSRuntime) -> usize;
+}
+unsafe extern "C" {
+    pub fn JS_SetStackLimit(rt: *mut JSRuntime, stack_limit: usize);
+}
+unsafe extern "C" {
     pub fn JS_NewRuntime2(
         mf: *const JSMallocFunctions,
         opaque: *mut ::std::os::raw::c_void,
@@ -1641,6 +1647,9 @@ unsafe extern "C" {
 }
 unsafe extern "C" {
     pub fn JS_FindLoadedModule(ctx: *mut JSContext, name: JSAtom) -> *mut JSModuleDef;
+}
+unsafe extern "C" {
+    pub fn JS_DetachModule(ctx: *mut JSContext, m: *mut JSModuleDef);
 }
 unsafe extern "C" {
     pub fn JS_GetScriptFileName(ctx: *mut JSContext, script: JSValue) -> JSAtom;

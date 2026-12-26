@@ -414,6 +414,11 @@ void JS_SetMaxStackSize(JSRuntime *rt, size_t stack_size);
 /* should be called when changing thread to update the stack top value
    used to check stack overflow. */
 void JS_UpdateStackTop(JSRuntime *rt);
+/* Servo: the lowest address that the native stack may reach while 'rt' runs code
+   on it before a stack overflow, or 0 without a limit (Q94). JS_SetStackLimit()
+   sets it until the next JS_SetMaxStackSize() or JS_UpdateStackTop(). */
+uintptr_t JS_GetStackLimit(JSRuntime *rt);
+void JS_SetStackLimit(JSRuntime *rt, uintptr_t stack_limit);
 JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque);
 void JS_FreeRuntime(JSRuntime *rt);
 /* Servo: the callback runs synchronously and may inspect the runtime's memory usage. */
@@ -1188,6 +1193,10 @@ JS_BOOL JS_IsCModule(JSModuleDef *m);
 /* Servo: the first module of 'ctx' named 'name' (the file name of its code), like
    import.meta and import() find the calling module, or NULL */
 JSModuleDef *JS_FindLoadedModule(JSContext *ctx, JSAtom name);
+/* Servo: a context keeps every module it compiles or reads on a list until it is
+   freed. JS_DetachModule() takes 'm' off that list, so that it lives only as long
+   as the caller's reference. */
+void JS_DetachModule(JSContext *ctx, JSModuleDef *m);
 /* Servo: the file name of a compiled script (JS_TAG_FUNCTION_BYTECODE), or
    JS_ATOM_NULL */
 JSAtom JS_GetScriptFileName(JSContext *ctx, JSValueConst script);
