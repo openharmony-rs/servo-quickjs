@@ -41181,11 +41181,23 @@ static int JS_WriteFunctionBytecode(BCWriterState *s, JSFunctionBytecode *b)
 
 static void JS_WriteString(BCWriterState *s, JSString *p)
 {
-    int i;
-    bc_put_leb128(s, ((uint32_t)p->len << 1) | p->is_wide_char);
-    if (p->is_wide_char) {
+    int i, is_wide_char;
+    /* Servo: a string whose characters all fit in a byte is written as an 8-bit
+       one, also if it has 16-bit characters, so that the bytes do not depend on
+       how it was made (Q95) */
+    is_wide_char = p->is_wide_char;
+    if (is_wide_char) {
+        for(i = 0; i < p->len && p->u.str16[i] < 0x100; i++)
+            continue;
+        is_wide_char = i < p->len;
+    }
+    bc_put_leb128(s, ((uint32_t)p->len << 1) | is_wide_char);
+    if (is_wide_char) {
         for(i = 0; i < p->len; i++)
             bc_put_u16(s, p->u.str16[i]);
+    } else if (p->is_wide_char) {
+        for(i = 0; i < p->len; i++)
+            bc_put_u8(s, p->u.str16[i]);
     } else {
         dbuf_put(&s->dbuf, p->u.str8, p->len);
     }
