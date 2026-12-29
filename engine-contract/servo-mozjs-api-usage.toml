@@ -14,9 +14,9 @@ name = "AddAssociatedMemory"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script_bindings/reflector.rs:191",
-  "components/script_bindings/reflector.rs:240",
-  "components/script_bindings/reflector.rs:259",
+  "components/script_bindings/reflector.rs:395",
+  "components/script_bindings/reflector.rs:444",
+  "components/script_bindings/reflector.rs:463",
 ]
 
 [[entry]]
@@ -24,7 +24,7 @@ name = "AddPromiseReactions"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/dom/promise/promise.rs:399",
+  "components/script/dom/promise/promise.rs:401",
   "components/script/scripting/module_loading.rs:225",
 ]
 
@@ -59,7 +59,7 @@ provenance = [
   "components/script_bindings/proxyhandler.rs:319",
   "components/script_bindings/proxyhandler.rs:501",
   "components/script_bindings/proxyhandler.rs:505",
-  "components/script_bindings/utils.rs:791",
+  "components/script_bindings/utils.rs:801",
 ]
 
 [[entry]]
@@ -92,7 +92,7 @@ name = "AtomToLinearString"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script_bindings/utils.rs:166",
+  "components/script_bindings/utils.rs:176",
 ]
 
 [[entry]]
@@ -108,7 +108,7 @@ name = "Call"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/dom/worklet/paintworkletglobalscope.rs:338",
+  "components/script/dom/worklet/paintworkletglobalscope.rs:346",
   "components/script_bindings/proxyhandler.rs:841",
   "components/script_bindings/proxyhandler.rs:899",
   "get",
@@ -159,7 +159,7 @@ name = "CallJitSetterOp"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script_bindings/utils.rs:653",
+  "components/script_bindings/utils.rs:663",
 ]
 
 [[entry]]
@@ -184,7 +184,7 @@ name = "CallOriginalPromiseReject"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script_bindings/utils.rs:719",
+  "components/script_bindings/utils.rs:729",
 ]
 
 [[entry]]
@@ -300,7 +300,7 @@ name = "CompileFunction"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/dom/event/eventtarget.rs:759",
+  "components/script/dom/event/eventtarget.rs:761",
 ]
 
 [[entry]]
@@ -366,7 +366,7 @@ name = "CopyJSStructuredCloneData"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/dom/bindings/structuredclone.rs:687",
+  "components/script/dom/bindings/structuredclone.rs:691",
 ]
 
 [[entry]]
@@ -374,8 +374,8 @@ name = "CreateDefaultExportSyntheticModule"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/scripting/script_module.rs:349",
-  "components/script/scripting/script_module.rs:370",
+  "components/script/scripting/script_module.rs:351",
+  "components/script/scripting/script_module.rs:372",
 ]
 
 [[entry]]
@@ -464,7 +464,7 @@ name = "DefineFunctionWithReserved"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/scripting/script_module.rs:780",
+  "components/script/scripting/script_module.rs:782",
 ]
 
 [[entry]]
@@ -602,7 +602,7 @@ name = "DumpJSStack"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/dom/window/window.rs:4605",
+  "components/script/dom/window/window.rs:4653",
 ]
 
 [[entry]]
@@ -712,6 +712,7 @@ mode = "direct"
 provenance = [
   "components/script/dom/console.rs:484",
   "components/script/dom/indexeddb/key.rs:328",
+  "components/script/dom/indexeddb/key.rs:891",
   "components/script_bindings/observablearray.rs:249",
   "components/script_bindings/observablearray.rs:259",
   "components/script_bindings/observablearray.rs:308",
@@ -767,10 +768,10 @@ name = "GetFunctionNativeReserved"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/dom/promise/promise.rs:454",
-  "components/script/dom/promise/promise.rs:463",
+  "components/script/dom/promise/promise.rs:456",
+  "components/script/dom/promise/promise.rs:465",
   "components/script/scripting/module_loading.rs:83",
-  "components/script/scripting/script_module.rs:816",
+  "components/script/scripting/script_module.rs:818",
 ]
 
 [[entry]]
@@ -810,7 +811,7 @@ name = "GetLengthOfJSStructuredCloneData"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/dom/bindings/structuredclone.rs:685",
+  "components/script/dom/bindings/structuredclone.rs:689",
 ]
 
 [[entry]]
@@ -818,7 +819,7 @@ name = "GetLinearStringCharAt"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script_bindings/utils.rs:171",
+  "components/script_bindings/utils.rs:181",
 ]
 
 [[entry]]
@@ -826,7 +827,7 @@ name = "GetLinearStringLength"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script_bindings/utils.rs:167",
+  "components/script_bindings/utils.rs:177",
 ]
 
 [[entry]]
@@ -834,7 +835,7 @@ name = "GetModuleLoadHook"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/scripting/script_module.rs:662",
+  "components/script/scripting/script_module.rs:664",
 ]
 
 [[entry]]
@@ -850,7 +851,7 @@ name = "GetModuleRequestSpecifier"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/scripting/script_module.rs:721",
+  "components/script/scripting/script_module.rs:723",
 ]
 
 [[entry]]
@@ -877,7 +878,7 @@ provenance = [
   "components/script/dom/globalscope/globalscope.rs:2018",
   "components/script/runtime/script_runtime.rs:1088",
   "components/script_bindings/interface.rs:673",
-  "components/script_bindings/utils.rs:535",
+  "components/script_bindings/utils.rs:545",
 ]
 
 [[entry]]
@@ -893,7 +894,7 @@ name = "GetObjectRealmOrNull"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/dom/window/window.rs:3562",
+  "components/script/dom/window/window.rs:3600",
   "components/script_bindings/proxyhandler.rs:1136",
   "get_object_realm",
 ]
@@ -911,7 +912,7 @@ name = "GetPromiseIsHandled"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/dom/promise/promise.rs:412",
+  "components/script/dom/promise/promise.rs:414",
 ]
 
 [[entry]]
@@ -946,7 +947,7 @@ name = "GetProxyHandlerExtra"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script_bindings/conversions.rs:221",
+  "components/script_bindings/conversions.rs:226",
   "components/script_bindings/observablearray.rs:190",
 ]
 
@@ -976,8 +977,8 @@ mode = "direct"
 provenance = [
   "components/script/dom/window/windowproxy.rs:1836",
   "components/script/dom/window/windowproxy.rs:1855",
-  "components/script_bindings/conversions.rs:260",
-  "components/script_bindings/conversions.rs:577",
+  "components/script_bindings/conversions.rs:265",
+  "components/script_bindings/conversions.rs:582",
   "components/script_bindings/observablearray.rs:143",
   "components/script_bindings/observablearray.rs:212",
   "components/script_bindings/proxyhandler.rs:530",
@@ -1028,6 +1029,8 @@ name = "GetRealmObjectPrototype"
 status = "implemented"
 mode = "direct"
 provenance = [
+  "components/script_bindings/benches/support/mod.rs:36",
+  "components/script_bindings/benches/to_jsval.rs:110",
   "components/script_bindings/constructor.rs:123",
   "components/script_bindings/constructor.rs:186",
 ]
@@ -1281,6 +1284,7 @@ provenance = [
   "components/script/dom/indexeddb/key.rs:285",
   "components/script/dom/indexeddb/key.rs:286",
   "components/script/dom/indexeddb/key.rs:307",
+  "components/script/dom/indexeddb/key.rs:841",
   "components/script_bindings/buffer_source.rs:210",
   "components/script_bindings/buffer_source.rs:415",
 ]
@@ -1292,7 +1296,9 @@ mode = "direct"
 provenance = [
   "components/script/dom/indexeddb/key.rs:322",
   "components/script/dom/indexeddb/key.rs:513",
-  "components/script_bindings/conversions.rs:528",
+  "components/script/dom/indexeddb/key.rs:846",
+  "components/script/dom/indexeddb/key.rs:879",
+  "components/script_bindings/conversions.rs:533",
 ]
 
 [[entry]]
@@ -1301,7 +1307,7 @@ status = "implemented"
 mode = "direct"
 provenance = [
   "components/script/dom/node/customelementregistry.rs:356",
-  "components/script/dom/worklet/paintworkletglobalscope.rs:626",
+  "components/script/dom/worklet/paintworkletglobalscope.rs:634",
   "components/script_bindings/callback.rs:315",
 ]
 
@@ -1311,7 +1317,7 @@ status = "implemented"
 mode = "direct"
 provenance = [
   "components/script/dom/node/customelementregistry.rs:403",
-  "components/script/dom/worklet/paintworkletglobalscope.rs:606",
+  "components/script/dom/worklet/paintworkletglobalscope.rs:614",
 ]
 
 [[entry]]
@@ -1350,7 +1356,7 @@ name = "IsProxyHandlerFamily"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script_bindings/conversions.rs:239",
+  "components/script_bindings/conversions.rs:244",
 ]
 
 [[entry]]
@@ -1383,7 +1389,7 @@ status = "implemented"
 mode = "direct"
 provenance = [
   "ToWindowIfWindowProxy",
-  "components/script_bindings/conversions.rs:573",
+  "components/script_bindings/conversions.rs:578",
   "components/script_bindings/proxyhandler.rs:674",
   "unwrap_one",
 ]
@@ -1403,8 +1409,8 @@ status = "implemented"
 mode = "direct"
 provenance = [
   "components/script/dom/bindings/utils.rs:70",
-  "components/script_bindings/conversions.rs:294",
-  "components/script_bindings/conversions.rs:301",
+  "components/script_bindings/conversions.rs:299",
+  "components/script_bindings/conversions.rs:306",
 ]
 
 [[entry]]
@@ -1450,7 +1456,7 @@ name = "JS_AtomizeStringN"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script_bindings/utils.rs:789",
+  "components/script_bindings/utils.rs:799",
 ]
 
 [[entry]]
@@ -1476,7 +1482,7 @@ provenance = [
   "components/script/dom/promise/promise.rs:320",
   "components/script/dom/promise/promise.rs:348",
   "components/script/dom/worklet/paintworkletglobalscope.rs:225",
-  "components/script/dom/worklet/paintworkletglobalscope.rs:352",
+  "components/script/dom/worklet/paintworkletglobalscope.rs:360",
   "components/script/dom/xmlhttprequest/xmlhttprequest.rs:1544",
   "components/script/fetch/body.rs:857",
   "components/script/scripting/script_execution.rs:292",
@@ -1485,7 +1491,7 @@ provenance = [
   "components/script_bindings/buffer_source.rs:455",
   "components/script_bindings/buffer_source.rs:746",
   "components/script_bindings/buffer_source.rs:990",
-  "components/script_bindings/utils.rs:718",
+  "components/script_bindings/utils.rs:728",
 ]
 
 [[entry]]
@@ -1502,6 +1508,7 @@ status = "implemented"
 mode = "indirect"
 provenance = [
   "reviewed: mozjs conversions.rs:732 ToJSValConvertible for [T]",
+  "to_jsval",
 ]
 
 [[entry]]
@@ -1545,6 +1552,8 @@ mode = "direct"
 provenance = [
   "components/script_bindings/interface.rs:359",
   "components/script_bindings/interface.rs:456",
+  "components/script_bindings/quickjs_runtime_helper.rs:304",
+  "components/script_bindings/quickjs_runtime_helper.rs:341",
 ]
 
 [[entry]]
@@ -1552,7 +1561,7 @@ name = "JS_DefineProperty4"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/scripting/script_module.rs:769",
+  "components/script/scripting/script_module.rs:771",
   "components/script_bindings/interface.rs:520",
 ]
 
@@ -1617,7 +1626,7 @@ provenance = [
   "components/script_bindings/conversions.rs:148",
   "components/script_bindings/domstring.rs:449",
   "components/script_bindings/str.rs:225",
-  "components/script_bindings/utils.rs:886",
+  "components/script_bindings/utils.rs:896",
   "jsstr_to_string",
   "latin1_to_string",
 ]
@@ -1676,7 +1685,7 @@ provenance = [
 
 [[entry]]
 name = "JS_FireOnNewGlobalObject"
-status = "empty"
+status = "implemented"
 mode = "direct"
 provenance = [
   "components/script_bindings/interface.rs:195",
@@ -1713,7 +1722,7 @@ mode = "direct"
 provenance = [
   "components/script/dom/window/windowproxy.rs:1486",
   "components/script_bindings/observablearray.rs:500",
-  "components/script_bindings/utils.rs:149",
+  "components/script_bindings/utils.rs:159",
   "get",
 ]
 
@@ -1732,7 +1741,7 @@ name = "JS_FreezeObject"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script_bindings/utils.rs:904",
+  "components/script_bindings/utils.rs:914",
 ]
 
 [[entry]]
@@ -1740,10 +1749,12 @@ name = "JS_GC"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/dom/testing/testutils.rs:35",
+  "components/script/dom/testing/testutils.rs:41",
   "components/script/dom/window/window.rs:1115",
   "components/script/dom/worklet/worklet.rs:697",
   "components/script/event_loop/script_thread.rs:2021",
+  "components/script_bindings/quickjs_runtime_helper.rs:79",
+  "drain_pool_and_gc",
 ]
 
 [[entry]]
@@ -1834,18 +1845,19 @@ status = "implemented"
 mode = "direct"
 provenance = [
   "components/script/dom/bindings/function.rs:58",
-  "components/script/dom/event/eventtarget.rs:781",
+  "components/script/dom/event/eventtarget.rs:783",
   "components/script/dom/promise/promise.rs:256",
-  "components/script/dom/promise/promise.rs:492",
+  "components/script/dom/promise/promise.rs:494",
   "components/script/scripting/module_loading.rs:203",
   "components/script/scripting/module_loading.rs:210",
-  "components/script/scripting/script_module.rs:793",
+  "components/script/scripting/script_module.rs:795",
   "components/script_bindings/interface.rs:356",
+  "components/script_bindings/quickjs_runtime_helper.rs:302",
 ]
 
 [[entry]]
 name = "JS_GetGCParameter"
-status = "empty"
+status = "implemented"
 mode = "direct"
 provenance = [
   "components/script/dom/worklet/worklet.rs:686",
@@ -1866,7 +1878,7 @@ mode = "direct"
 provenance = [
   "components/script_bindings/conversions.rs:151",
   "components/script_bindings/domstring.rs:57",
-  "components/script_bindings/utils.rs:890",
+  "components/script_bindings/utils.rs:900",
   "latin1_to_string",
 ]
 
@@ -1875,8 +1887,8 @@ name = "JS_GetModulePrivate"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/scripting/script_module.rs:754",
-  "components/script/scripting/script_module.rs:820",
+  "components/script/scripting/script_module.rs:756",
+  "components/script/scripting/script_module.rs:822",
 ]
 
 [[entry]]
@@ -1902,7 +1914,7 @@ provenance = [
   "components/script_bindings/buffer_source.rs:454",
   "components/script_bindings/buffer_source.rs:745",
   "components/script_bindings/buffer_source.rs:989",
-  "components/script_bindings/utils.rs:715",
+  "components/script_bindings/utils.rs:725",
 ]
 
 [[entry]]
@@ -1954,10 +1966,11 @@ name = "JS_GetReservedSlot"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script_bindings/conversions.rs:257",
+  "components/script_bindings/conversions.rs:262",
   "components/script_bindings/observablearray.rs:145",
-  "components/script_bindings/utils.rs:115",
-  "components/script_bindings/wrap.rs:137",
+  "components/script_bindings/reflector.rs:336",
+  "components/script_bindings/utils.rs:125",
+  "components/script_bindings/wrap.rs:249",
 ]
 
 [[entry]]
@@ -2033,7 +2046,7 @@ status = "implemented"
 mode = "direct"
 provenance = [
   "components/script/event_loop/webdriver_handlers.rs:350",
-  "components/script_bindings/utils.rs:324",
+  "components/script_bindings/utils.rs:334",
 ]
 
 [[entry]]
@@ -2052,7 +2065,7 @@ name = "JS_HasProperty"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script_bindings/utils.rs:247",
+  "components/script_bindings/utils.rs:257",
 ]
 
 [[entry]]
@@ -2062,8 +2075,8 @@ mode = "direct"
 provenance = [
   "components/script/dom/window/windowproxy.rs:1419",
   "components/script_bindings/observablearray.rs:579",
-  "components/script_bindings/utils.rs:141",
-  "components/script_bindings/utils.rs:347",
+  "components/script_bindings/utils.rs:151",
+  "components/script_bindings/utils.rs:357",
   "has",
 ]
 
@@ -2091,11 +2104,12 @@ status = "implemented"
 mode = "direct"
 provenance = [
   "components/script/dom/indexeddb/key.rs:340",
+  "components/script/dom/indexeddb/key.rs:897",
 ]
 
 [[entry]]
 name = "JS_Init"
-status = "empty"
+status = "implemented"
 mode = "indirect"
 provenance = [
   "init",
@@ -2122,6 +2136,8 @@ name = "JS_InitializePropertiesFromCompatibleNativeObject"
 status = "implemented"
 mode = "direct"
 provenance = [
+  "components/script_bindings/reflector.rs:343",
+  "components/script_bindings/wrap.rs:256",
   "reviewed: components/script_bindings/wrap.rs:134",
 ]
 
@@ -2131,6 +2147,7 @@ status = "implemented"
 mode = "direct"
 provenance = [
   "components/script/dom/indexeddb/key.rs:285",
+  "components/script/dom/indexeddb/key.rs:841",
   "components/script_bindings/buffer_source.rs:213",
   "components/script_bindings/buffer_source.rs:298",
   "components/script_bindings/buffer_source.rs:328",
@@ -2160,8 +2177,8 @@ name = "JS_IsGlobalObject"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script_bindings/utils.rs:759",
-  "components/script_bindings/utils.rs:840",
+  "components/script_bindings/utils.rs:769",
+  "components/script_bindings/utils.rs:850",
 ]
 
 [[entry]]
@@ -2201,7 +2218,7 @@ name = "JS_MayResolveStandardClass"
 status = "empty"
 mode = "direct"
 provenance = [
-  "components/script_bindings/utils.rs:807",
+  "components/script_bindings/utils.rs:817",
 ]
 
 [[entry]]
@@ -2249,7 +2266,7 @@ name = "JS_NewEnumerateStandardClasses"
 status = "empty"
 mode = "direct"
 provenance = [
-  "components/script_bindings/utils.rs:760",
+  "components/script_bindings/utils.rs:770",
 ]
 
 [[entry]]
@@ -2301,6 +2318,7 @@ provenance = [
   "components/script/dom/bindings/function.rs:50",
   "components/script/dom/promise/promise.rs:248",
   "components/script_bindings/interface.rs:354",
+  "components/script_bindings/quickjs_runtime_helper.rs:300",
 ]
 
 [[entry]]
@@ -2308,6 +2326,8 @@ name = "JS_NewGlobalObject"
 status = "implemented"
 mode = "direct"
 provenance = [
+  "components/script_bindings/benches/get_dom_class.rs:47",
+  "components/script_bindings/benches/to_jsval.rs:100",
   "components/script_bindings/interface.rs:173",
 ]
 
@@ -2356,7 +2376,9 @@ name = "JS_NewObjectWithGivenProto"
 status = "implemented"
 mode = "direct"
 provenance = [
+  "components/script_bindings/benches/get_dom_class.rs:58",
   "components/script_bindings/js.rs:119",
+  "components/script_bindings/wrap.rs:187",
 ]
 
 [[entry]]
@@ -2375,6 +2397,7 @@ provenance = [
   "components/script/dom/testing/testbinding.rs:239",
   "components/script/dom/testing/testbinding.rs:566",
   "components/script_bindings/constructor.rs:125",
+  "components/script_bindings/quickjs_runtime_helper.rs:321",
   "components/script_bindings/record.rs:187",
 ]
 
@@ -2391,7 +2414,7 @@ name = "JS_NewStringCopyN"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/scripting/script_module.rs:761",
+  "components/script/scripting/script_module.rs:763",
   "components/script_bindings/conversions.rs:119",
   "components/script_bindings/interface.rs:488",
 ]
@@ -2402,6 +2425,7 @@ status = "implemented"
 mode = "direct"
 provenance = [
   "components/script/runtime/script_runtime.rs:355",
+  "to_jsval",
 ]
 
 [[entry]]
@@ -2483,7 +2507,7 @@ name = "JS_ReadStructuredClone"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/dom/bindings/structuredclone.rs:760",
+  "components/script/dom/bindings/structuredclone.rs:764",
 ]
 
 [[entry]]
@@ -2508,7 +2532,7 @@ name = "JS_ResolveStandardClass"
 status = "empty"
 mode = "direct"
 provenance = [
-  "components/script_bindings/utils.rs:841",
+  "components/script_bindings/utils.rs:851",
 ]
 
 [[entry]]
@@ -2529,7 +2553,7 @@ provenance = [
 
 [[entry]]
 name = "JS_SetGCParameter"
-status = "empty"
+status = "implemented"
 mode = "direct"
 provenance = [
   "components/script/runtime/script_runtime.rs:787",
@@ -2599,7 +2623,7 @@ name = "JS_SetProperty"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script_bindings/utils.rs:276",
+  "components/script_bindings/utils.rs:286",
 ]
 
 [[entry]]
@@ -2607,7 +2631,7 @@ name = "JS_SetPrototype"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/dom/bindings/constructor.rs:237",
+  "components/script/dom/bindings/constructor.rs:239",
   "components/script_bindings/observablearray.rs:224",
 ]
 
@@ -2619,7 +2643,7 @@ provenance = [
   "components/script_bindings/interface.rs:186",
   "components/script_bindings/interface.rs:190",
   "components/script_bindings/observablearray.rs:160",
-  "components/script_bindings/wrap.rs:124",
+  "components/script_bindings/wrap.rs:189",
 ]
 
 [[entry]]
@@ -2716,11 +2740,11 @@ name = "JS_WrapObject"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/dom/bindings/constructor.rs:233",
+  "components/script/dom/bindings/constructor.rs:235",
   "components/script_bindings/callback.rs:340",
   "components/script_bindings/interface.rs:677",
   "components/script_bindings/proxyhandler.rs:591",
-  "components/script_bindings/wrap.rs:113",
+  "components/script_bindings/wrap.rs:183",
   "maybe_wrap_object",
 ]
 
@@ -2747,7 +2771,7 @@ name = "JS_WriteStructuredClone"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/dom/bindings/structuredclone.rs:665",
+  "components/script/dom/bindings/structuredclone.rs:669",
 ]
 
 [[entry]]
@@ -2756,8 +2780,8 @@ status = "implemented"
 mode = "direct"
 provenance = [
   "components/script/dom/bindings/principals.rs:43",
-  "components/script/dom/bindings/structuredclone.rs:223",
-  "components/script/dom/bindings/structuredclone.rs:228",
+  "components/script/dom/bindings/structuredclone.rs:225",
+  "components/script/dom/bindings/structuredclone.rs:230",
 ]
 
 [[entry]]
@@ -2866,7 +2890,8 @@ name = "NewArrayObject"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/dom/worklet/paintworkletglobalscope.rs:325",
+  "components/script/dom/worklet/paintworkletglobalscope.rs:327",
+  "components/script_bindings/quickjs_runtime_helper.rs:202",
 ]
 
 [[entry]]
@@ -2877,6 +2902,7 @@ provenance = [
   "components/script/dom/indexeddb/key.rs:93",
   "components/script_bindings/observablearray.rs:103",
   "components/script_bindings/observablearray.rs:220",
+  "to_jsval",
 ]
 
 [[entry]]
@@ -2926,7 +2952,7 @@ name = "NewFunctionWithReserved"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/dom/promise/promise.rs:489",
+  "components/script/dom/promise/promise.rs:491",
   "components/script/scripting/module_loading.rs:188",
   "components/script/scripting/module_loading.rs:195",
 ]
@@ -2954,8 +2980,8 @@ mode = "direct"
 provenance = [
   "components/script/window_named_properties.rs:262",
   "components/script_bindings/observablearray.rs:110",
-  "components/script_bindings/wrap.rs:87",
-  "components/script_bindings/wrap.rs:96",
+  "components/script_bindings/wrap.rs:206",
+  "components/script_bindings/wrap.rs:215",
 ]
 
 [[entry]]
@@ -2989,6 +3015,7 @@ mode = "direct"
 provenance = [
   "components/script/dom/html/form_controls/htmlinputelement.rs:1365",
   "components/script/dom/indexeddb/key.rs:265",
+  "components/script/dom/indexeddb/key.rs:837",
 ]
 
 [[entry]]
@@ -3028,8 +3055,8 @@ name = "RUST_FUNCTION_VALUE_TO_JITINFO"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script_bindings/utils.rs:442",
-  "components/script_bindings/utils.rs:697",
+  "components/script_bindings/utils.rs:452",
+  "components/script_bindings/utils.rs:707",
 ]
 
 [[entry]]
@@ -3095,8 +3122,8 @@ name = "RemoveAssociatedMemory"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script_bindings/reflector.rs:177",
-  "components/script_bindings/reflector.rs:189",
+  "components/script_bindings/reflector.rs:381",
+  "components/script_bindings/reflector.rs:393",
 ]
 
 [[entry]]
@@ -3153,7 +3180,7 @@ name = "SetAnyPromiseIsHandled"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/dom/promise/promise.rs:417",
+  "components/script/dom/promise/promise.rs:419",
 ]
 
 [[entry]]
@@ -3167,7 +3194,7 @@ provenance = [
 
 [[entry]]
 name = "SetBuildId"
-status = "empty"
+status = "implemented"
 mode = "direct"
 provenance = [
   "components/script/runtime/script_runtime.rs:1034",
@@ -3202,12 +3229,12 @@ name = "SetFunctionNativeReserved"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/dom/promise/promise.rs:494",
-  "components/script/dom/promise/promise.rs:495",
+  "components/script/dom/promise/promise.rs:496",
+  "components/script/dom/promise/promise.rs:497",
   "components/script/scripting/module_loading.rs:204",
   "components/script/scripting/module_loading.rs:211",
   "components/script/scripting/module_loading.rs:85",
-  "components/script/scripting/script_module.rs:795",
+  "components/script/scripting/script_module.rs:797",
 ]
 
 [[entry]]
@@ -3231,7 +3258,7 @@ name = "SetModuleLoadHook"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/scripting/script_module.rs:666",
+  "components/script/scripting/script_module.rs:668",
 ]
 
 [[entry]]
@@ -3239,7 +3266,7 @@ name = "SetModuleMetadataHook"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/scripting/script_module.rs:667",
+  "components/script/scripting/script_module.rs:669",
 ]
 
 [[entry]]
@@ -3268,7 +3295,7 @@ provenance = [
 
 [[entry]]
 name = "SetProcessBuildIdOp"
-status = "empty"
+status = "implemented"
 mode = "direct"
 provenance = [
   "components/script/runtime/script_runtime.rs:750",
@@ -3324,7 +3351,7 @@ provenance = [
   "components/script_bindings/observablearray.rs:175",
   "components/script_bindings/observablearray.rs:230",
   "components/script_bindings/proxyhandler.rs:544",
-  "components/script_bindings/wrap.rs:107",
+  "components/script_bindings/wrap.rs:226",
 ]
 
 [[entry]]
@@ -3332,7 +3359,7 @@ name = "SetRealmPrincipals"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/dom/window/window.rs:3564",
+  "components/script/dom/window/window.rs:3602",
 ]
 
 [[entry]]
@@ -3348,7 +3375,7 @@ name = "SetScriptPrivateReferenceHooks"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/scripting/script_module.rs:668",
+  "components/script/scripting/script_module.rs:670",
 ]
 
 [[entry]]
@@ -3486,7 +3513,7 @@ name = "StringIsArrayIndex"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script_bindings/utils.rs:180",
+  "components/script_bindings/utils.rs:190",
 ]
 
 [[entry]]
@@ -3674,7 +3701,7 @@ status = "implemented"
 mode = "direct"
 provenance = [
   "components/script/dom/bindings/constructor.rs:80",
-  "components/script_bindings/conversions.rs:296",
+  "components/script_bindings/conversions.rs:301",
 ]
 
 [[entry]]
@@ -3724,7 +3751,7 @@ name = "WriteBytesToJSStructuredCloneData"
 status = "implemented"
 mode = "direct"
 provenance = [
-  "components/script/dom/bindings/structuredclone.rs:754",
+  "components/script/dom/bindings/structuredclone.rs:758",
 ]
 
 [[entry]]

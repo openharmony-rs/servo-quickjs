@@ -2815,8 +2815,8 @@ mod edge_objects_more_contract {
     use js::conversions::jsstr_to_string;
     use js::jsapi::{
         GetFunctionNativeReserved, GetStaticPrototype, IsCallable, IsConstructor,
-        JS_GetFunctionArity, JS_GetFunctionObject, JS_IsGlobalObject, JSObject,
-        SetFunctionNativeReserved, jsid,
+        JS_GetFunctionArity, JS_GetFunctionObject, JS_GetObjectFunction, JS_IsGlobalObject,
+        JSObject, SetFunctionNativeReserved, jsid,
     };
     use js::jsval::{Int32Value, ObjectValue, StringValue, UndefinedValue};
     use js::rooted;
@@ -2827,7 +2827,7 @@ mod edge_objects_more_contract {
         GetRealmFunctionPrototype, GetRealmIteratorPrototype, GetRealmObjectPrototype,
         IsArgumentsObject, IsArrayObject, JS_DefineProperty, JS_DefineProperty2,
         JS_DefineUCProperty2, JS_ForwardGetPropertyTo, JS_ForwardSetPropertyTo, JS_FreezeObject,
-        JS_GetFunctionDisplayId, JS_GetFunctionId,
+        JS_GetFunctionDisplayId, JS_GetFunctionId, JS_GetFunctionScript,
         JS_InitializePropertiesFromCompatibleNativeObject, JS_IsIdentifier,
         JS_LinkConstructorAndPrototype, JS_NewObjectWithoutMetadata, JS_NewPlainObject,
         JS_NewStringCopyN, JS_SetImmutablePrototype, JS_ValueToFunction, JS_ValueToId,
@@ -3278,6 +3278,110 @@ mod edge_objects_more_contract {
             },
         );
     }
+    /// `JS_GetObjectFunction` returns a `JSFunction` for JavaScript and native functions, but not for
+    /// Proxies, bound functions or other callable objects; `JS_GetFunctionScript` returns a script only
+    /// for functions written in JavaScript.
+    fn function_objects_and_scripts(engine: &JSEngine) {
+        record_case(
+            engine,
+            "objects.function_objects_and_scripts",
+            &[
+                "JS_GetObjectFunction",
+                "JS_GetFunctionScript",
+                "JS_GetGlobalFromScript",
+                "JS_GetFunctionObject",
+                "NewFunctionWithReserved",
+            ],
+            |cx, global| unsafe {
+                // name, source, is a JSFunction, has a script
+                let cases = [
+                    ("ordinary", "(function f() {})", true, true),
+                    ("arrow", "(() => 1)", true, true),
+                    ("generator", "(function* g() {})", true, true),
+                    ("async", "(async function a() {})", true, true),
+                    ("async_generator", "(async function* ag() {})", true, true),
+                    ("base_class", "(class C {})", true, true),
+                    (
+                        "derived_class",
+                        "(class D extends (class {}) {})",
+                        true,
+                        true,
+                    ),
+                    ("bound", "(function() {}).bind(null)", false, false),
+                    ("bound_arrow", "(() => 1).bind(null)", false, false),
+                    ("native", "parseInt", true, false),
+                    (
+                        "promise_resolve",
+                        "(function() { var resolve; new Promise(function(r) { resolve = r; }); return resolve; })()",
+                        true,
+                        false,
+                    ),
+                    (
+                        "callable_proxy",
+                        "new Proxy(function() {}, {})",
+                        false,
+                        false,
+                    ),
+                    ("plain_object", "({})", false, false),
+                ];
+                let mut function_results = Vec::new();
+                let mut script_results = Vec::new();
+                for (name, source, is_function, has_script) in cases {
+                    let obj = eval(cx, global, source).to_object();
+                    rooted!(&in(cx) let obj = obj);
+                    let fun = JS_GetObjectFunction(obj.get());
+                    let got_function = !fun.is_null();
+                    assert_eq!(got_function, is_function, "{name}: JS_GetObjectFunction");
+                    let script = if got_function {
+                        rooted!(&in(cx) let fun: *mut js::jsapi::JSFunction = fun);
+                        let script = JS_GetFunctionScript(cx, fun.handle());
+                        if !script.is_null() {
+                            assert_eq!(
+                                js::jsapi::JS_GetGlobalFromScript(script),
+                                global.get(),
+                                "{name}: script global"
+                            );
+                            assert_eq!(
+                                JS_GetFunctionScript(cx, fun.handle()),
+                                script,
+                                "{name}: stable script"
+                            );
+                        }
+                        script
+                    } else {
+                        ptr::null_mut()
+                    };
+                    assert_eq!(
+                        !script.is_null(),
+                        has_script,
+                        "{name}: JS_GetFunctionScript"
+                    );
+                    function_results.push(format!("{name}:{got_function}"));
+                    script_results.push(format!("{name}:{}", !script.is_null()));
+                }
+
+                rooted!(&in(cx) let native = NewFunctionWithReserved(cx, Some(return_reserved), 0, 0, c"nativeFn".as_ptr()));
+                let native_obj = JS_GetFunctionObject(native.get());
+                let native_fun = JS_GetObjectFunction(native_obj);
+                let native_is_function = native_fun == native.get();
+                assert!(native_is_function, "JS_GetObjectFunction(native)");
+                rooted!(&in(cx) let native_fun: *mut js::jsapi::JSFunction = native_fun);
+                let native_has_script = !JS_GetFunctionScript(cx, native_fun.handle()).is_null();
+                assert!(!native_has_script, "JS_GetFunctionScript(native)");
+
+                Observation::new(vec![
+                    (
+                        "function_results",
+                        Value::String(function_results.join(",")),
+                    ),
+                    ("script_results", Value::String(script_results.join(","))),
+                    ("native_is_function", Value::Boolean(native_is_function)),
+                    ("native_has_script", Value::Boolean(native_has_script)),
+                ])
+            },
+        );
+    }
+
     unsafe extern "C" fn return_reserved(
         _cx: *mut js::jsapi::JSContext,
         argc: u32,
@@ -3292,6 +3396,7 @@ mod edge_objects_more_contract {
     pub fn run(engine: &JSEngine) {
         functions_and_constructors(engine);
         properties_and_forwarding(engine);
+        function_objects_and_scripts(engine);
     }
 }
 
