@@ -1,0 +1,10 @@
+[package]
+name = "qjs-native"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Makes native code for QuickJS bytecode functions from a profile (servo-quickjs)"
+
+[[bin]]
+name = "qjs-native"
+path = "src/main.rs"
