@@ -73,7 +73,7 @@ Values are NaN-boxed into 8 bytes on x86_64 and aarch64 OpenHarmony, which needs
 
 - `just test`, and `just test-verify` with the tracing verifier;
 - `just test-asan`: the tests under ASan and LSan (nightly);
-- `just fuzz <target>` and `just fuzz-smoke`;
+- `just fuzz <target>` and `just fuzz-smoke`, and `just fuzz-native <seconds>` for the native tier (HACKING.md);
 - `just check-bindings`: fails if the bindings are out of date;
 - `just servo`, `just run <url>` and `just wpt <log> <tests>` with a Servo checkout in `SERVO_DIR`;
 - `just coverage`, and `just coverage-servo` and `just coverage-wpt` with a Servo checkout: how much of the shim the tests cover, and how much of that SpiderMonkey agrees with, against what WPT reaches ([docs/coverage.md](docs/coverage.md)).

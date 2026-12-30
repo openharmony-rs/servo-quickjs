@@ -1,9 +1,11 @@
+import os
 import re
 import shlex
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "qjs-native"))
@@ -70,14 +72,51 @@ class ProgramsTest(unittest.TestCase):
                                "echo 'native: attached=0 entered=1 left=0 dropped=0 handed_over=0 ran=1' >&2"],
                 "cwd": ROOT}
         r = check.run("/bin/sh", prog, [], {}, 10)
-        self.assertEqual(r["stderr"], "out")
+        self.assertEqual(r["stderr"], "out\n")
         self.assertEqual(r["stats"], [1, 6, 1, 0, 2, 5])
         self.assertEqual(r["attached"], {"00000000000000ab"})
         self.assertEqual(r["ran"], {("00000000000000ab", "f.js"), ("00000000000000cd", "<host>")})
         self.assertIsNone(r["kernel_runs"])
         prog["args"][1] = "echo 'native kernels: runs=3' >&2; echo out >&2"
         r = check.run("/bin/sh", prog, [], {}, 10)
-        self.assertEqual((r["stderr"], r["kernel_runs"]), ("out", 3))
+        self.assertEqual((r["stderr"], r["kernel_runs"]), ("out\n", 3))
+
+    def test_only_whole_lines_of_counters_and_traces_leave_the_output_that_is_compared(self):
+        traces = ("native: attached=1 entered=5 left=1 dropped=0 handed_over=2 ran=4\n"
+                  "native attached: 00000000000000ab f.js:1:1 f\nnative ran: 00000000000000cd <host>:2:13 get x\n"
+                  "native kernels: runs=3\n")
+        self.assertEqual(check.program_output("a\n" + traces + "\nb"), "a\n\nb")
+        for like in ("native ran: x", "native ran: 00000000000000ab f", "native attached: ab f.js:1:1 f",
+                     "native: attached=1", " native kernels: runs=3", "native kernels: runs=3 "):
+            self.assertEqual(check.program_output(f"{like}\n{traces}"), f"{like}\n")
+        # blank lines, line ends and a missing last one are compared
+        outputs = ["", "\n", "a", "a\n", "a\n\n", "a\r\n", "\na"]
+        self.assertEqual(len({check.program_output(o + traces) for o in outputs}), len(outputs))
+        prog = {"args": ["-c", "printf \"$0\" >&2"], "cwd": ROOT}
+        for limit in (None, 1000):
+            self.assertEqual([check.run("/bin/sh", {**prog, "args": [*prog["args"], o]}, [], {}, 10, limit)["stderr"]
+                              for o in outputs], outputs)
+
+    def test_a_run_takes_the_variables_of_the_tier_only_from_its_own_environment(self):
+        prog = {"args": ["-c", 'echo "$QJS_NATIVE,$QJS_NATIVE_TRACE,$QJS_CALL_INLINING,$QJS_NATIVE_KERNELS,'
+                               '$ASAN_OPTIONS,$OTHER" >&2'], "cwd": ROOT}
+        ambient = {"QJS_NATIVE": "1", "QJS_NATIVE_TRACE": "1", "QJS_CALL_INLINING": "1", "QJS_NATIVE_KERNELS": "1",
+                   "ASAN_OPTIONS": "x", "OTHER": "o"}
+        with mock.patch.dict(os.environ, ambient):
+            self.assertEqual(check.run("/bin/sh", prog, [], {}, 10)["stderr"], ",,,0,detect_leaks=1,o\n")
+            self.assertEqual(check.run("/bin/sh", prog, [], {"QJS_NATIVE_TRACE": "attached", "QJS_NATIVE_KERNELS": "1"},
+                                       10)["stderr"], ",attached,,1,detect_leaks=1,o\n")
+
+    def test_a_bounded_run_reads_what_a_run_reads_and_nothing_of_too_much_output(self):
+        prog = {"args": ["-c", "printf '{\"result\": 1}\\r\\n' ; echo 'native: attached=1 entered=5 left=1 dropped=0 "
+                               "handed_over=2 ran=4' >&2; printf 'out\\r\\n\\xff' >&2; exit 3"], "cwd": ROOT}
+        r = check.run("/bin/sh", prog, [], {}, 10)
+        self.assertEqual((r["status"], r["result"], r["stats"]), (3, 1, [1, 5, 1, 0, 2, 4]))
+        self.assertEqual(check.run("/bin/sh", prog, [], {}, 10, 1000), r)
+        prog["args"][1] = "yes 0123456789 | head -c 100001 >&2"
+        r = check.run("/bin/sh", prog, [], {}, 10, 100000)
+        self.assertEqual((r["status"], r["stderr"], r["stats"]), ("too much output", "", None))
+        self.assertEqual(check.run("/bin/sh", prog, [], {}, 10, 100001)["status"], 0)
 
     def test_the_kernel_runs_where_it_applies_and_the_native_code_of_its_function_elsewhere(self):
         prog = {"kernel": "../k.js:9:5"}

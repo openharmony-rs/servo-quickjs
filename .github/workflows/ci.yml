@@ -198,6 +198,31 @@ jobs:
       - name: Native code pipeline
         run: just test-native ${{ matrix.args }}
 
+  native-fuzz:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      # The runner links clang's own sanitizer runtimes.
+      - name: Sanitizer runtimes and symbolizer
+        run: |
+          if ! echo 'int main(void) { return 0; }' | "$CLANG" -fsanitize=address,undefined -x c - -o /dev/null; then
+            sudo apt-get update && sudo apt-get install -y "libclang-rt-${CLANG#clang-}-dev"
+          fi
+          if ! command -v "${CLANG/clang/llvm-symbolizer}" > /dev/null; then
+            sudo apt-get update && sudo apt-get install -y "${CLANG/clang/llvm}"
+          fi
+          symbolizer=$(command -v "${CLANG/clang/llvm-symbolizer}")
+          echo "ASAN_SYMBOLIZER_PATH=$symbolizer" >> "$GITHUB_ENV"
+      # Fixed seeds, so that every run checks the same programs: the same command checks them
+      # locally. The negative control's code has to give other results than the interpreter.
+      - name: Fuzz the native code pipeline with a negative control
+        run: >-
+          just fuzz-native 0 --seeds 2-4 --batch 3 --sanitize --debugger --call-inlining on
+          --variants profile,perturb,scrambled --negative-control
+
   fuzz:
     runs-on: ubuntu-24.04
     steps:
