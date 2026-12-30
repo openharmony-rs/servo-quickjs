@@ -1,0 +1,265 @@
+# Programs for the native tier's pipeline (Q96, `just test-native`, tools/qjs-native/check.py), besides
+# the kernels of bench/suite.toml. Each runs in a fresh process of bench/runner.c, from this directory,
+# and has to print what it prints without native code. `profile` and `run` are numbers given as
+# globals to the profiling run and to the other runs: code profiled with tame values runs with others;
+# `numbers` are given to every run, and `texts` the text of a file, as a string.
+#
+# Native code has to run: every program enters it, and with the profiles as recorded the native code
+# of one of its own functions (not of prelude.js, which every program runs) runs rather than refuses
+# the frame, and returns to the interpreter (where a guard fails or the code was made to leave) at
+# most `max_left` times per entry (refused ones included), in every mode (this default, for the
+# kernels too, or the program's own, below 1: an entry returns at most once, so 1 could not fail);
+# and every function that got native code finds it, but generators and async functions, and with
+# --debugger the functions of `breakpoints` programs.
+# This holds for the profiles of a build with the other setting of the debugger (--cross debugger)
+# too. The functions of the program named in `hot` have to get native code from every profile but
+# the scrambled ones. `inlining_only` programs run only where every build inlines calls.
+# A program's `kernel` is the position (file:line:column) of a function that a native kernel (Q86)
+# takes (class methods have no name in the generated table): the program runs again with the kernels
+# on, and with native code off, and the kernel has to run where it applies (with call inlining) and
+# that function's native code, profiled with the kernels off, where it does not.
+max_left = 0.25
+
+[[program]]
+name = "loop_entry"
+hot = ["main", "unfilter"]
+files = ["prelude.js", "loop_entry.js"]
+max_left = 0.75
+
+[[program]]
+name = "loop_entry_frames"
+hot = ["deep", "labelled"]
+files = ["prelude.js", "loop_entry_frames.js"]
+
+[[program]]
+name = "loop_at_start"
+hot = ["f"]
+files = ["prelude.js", "loop_at_start.js"]
+
+[[program]]
+name = "generators"
+hot = ["counter", "twoLoops"]
+files = ["prelude.js", "generators.js"]
+max_left = 0.8
+
+[[program]]
+name = "super_in_loops"
+hot = ["main"]
+files = ["prelude.js", "super_in_loops.js"]
+max_left = 0.99
+
+[[program]]
+name = "array_bounds"
+hot = ["guarded", "append"]
+files = ["prelude.js", "array_bounds.js"]
+
+[[program]]
+name = "typed_array_length"
+hot = ["sum"]
+files = ["prelude.js", "typed_array_length.js"]
+
+[[program]]
+name = "typed_array_detach"
+hot = ["floats"]
+files = ["prelude.js", "typed_array_detach.js"]
+max_left = 0.9
+
+[[program]]
+name = "typed_array_overlap"
+hot = ["i32f32", "f32i32", "i16u32", "u32i16", "f64hi", "f64lo", "i32f64", "u8u32", "u32u8", "shifted", "twice",
+       "viaView", "loop", "loopRev", "locals"]
+files = ["prelude.js", "typed_array_overlap.js"]
+
+[[program]]
+name = "typed_reads"
+hot = ["sumxy"]
+files = ["prelude.js", "typed_reads.js"]
+
+[[program]]
+name = "plain_reads"
+hot = ["ge"]
+files = ["prelude.js", "plain_reads.js"]
+profile = { __mode = 0 }
+run = { __mode = 1 }
+
+[[program]]
+name = "unboxed_locals"
+hot = ["a1"]
+files = ["prelude.js", "unboxed_locals.js"]
+profile = { __mode = 0 }
+run = { __mode = 1 }
+
+[[program]]
+name = "wild_values"
+hot = ["guard"]
+files = ["prelude.js", "wild_values.js"]
+max_left = 0.99
+profile = { __mode = 0 }
+run = { __mode = 1 }
+
+[[program]]
+name = "stack_alias"
+hot = ["al"]
+files = ["prelude.js", "stack_alias.js"]
+max_left = 0.5
+profile = { __mode = 0 }
+run = { __mode = 1 }
+
+[[program]]
+name = "stack_traces"
+files = ["prelude.js", "stack_traces.js"]
+
+[[program]]
+name = "borrowed_values"
+hot = ["useBelow"]
+files = ["prelude.js", "borrowed_values.js"]
+
+[[program]]
+name = "property_caches"
+hot = ["getv", "setx"]
+files = ["prelude.js", "property_caches.js"]
+
+[[program]]
+name = "char_code_at"
+hot = ["tok"]
+files = ["prelude.js", "char_code_at.js"]
+
+[[program]]
+name = "char_code_at_refs"
+hot = ["tok"]
+files = ["prelude.js", "char_code_at_refs.js"]
+
+[[program]]
+name = "same_text"
+hot = ["getA", "getB"]
+files = ["prelude.js", "same_text.js"]
+
+[[program]]
+name = "same_text_comment"
+files = ["prelude.js", "same_text_comment.js"]
+
+[[program]]
+name = "same_text_astral"
+files = ["prelude.js", "same_text_astral.js"]
+
+[[program]]
+name = "duplicate_fingerprint"
+files = ["prelude.js", "duplicate_fingerprint.js"]
+
+[[program]]
+name = "inlined_calls"
+files = ["prelude.js", "inlined_calls.js"]
+max_left = 0.95
+
+[[program]]
+name = "debugger_frames"
+files = ["prelude.js", "debugger_frames.js"]
+max_left = 0.9
+breakpoints = true
+profile = { __mode = 0 }
+run = { __mode = 1 }
+
+[[program]]
+name = "debugger_profile"
+files = ["prelude.js", "debugger_profile.js"]
+
+[[program]]
+name = "inlined_temporaries"
+hot = ["sums"]
+files = ["prelude.js", "inlined_temporaries.js"]
+
+[[program]]
+name = "class_join"
+hot = ["fill"]
+files = ["prelude.js", "class_join.js"]
+
+[[program]]
+name = "min_max_nan"
+hot = ["mins"]
+files = ["prelude.js", "min_max_nan.js"]
+
+[[program]]
+name = "assigned_on_one_path"
+files = ["prelude.js", "assigned_on_one_path.js"]
+max_left = 0.99
+
+[[program]]
+name = "fused_multiply_add"
+hot = ["f"]
+files = ["prelude.js", "fused_multiply_add.js"]
+
+[[program]]
+name = "math_constants"
+hot = ["constants", "variables", "passed", "passedLater"]
+files = ["prelude.js", "math_constants.js"]
+
+[[program]]
+name = "profile_snapshot"
+hot = ["early", "late"]
+files = ["prelude.js", "profile_snapshot.js"]
+
+[[program]]
+name = "kernel_sha256"
+kernel = "../native_kernels.js:181:5"
+files = ["prelude.js", "kernel_library.js", "../native_kernels.js", "kernel_sha256.js"]
+
+[[program]]
+name = "random_inlined_calls_6"
+files = ["prelude.js", "random_inlined_calls.js"]
+numbers = { __seed = 6 }
+texts = { __generator = "../inline_random.js" }
+profile = { __mode = 0 }
+run = { __mode = 1 }
+inlining_only = true
+
+[[program]]
+name = "random_inlined_calls_42"
+files = ["prelude.js", "random_inlined_calls.js"]
+numbers = { __seed = 42 }
+texts = { __generator = "../inline_random.js" }
+profile = { __mode = 0 }
+run = { __mode = 1 }
+inlining_only = true
+
+[[program]]
+name = "random_inlined_calls_162"
+files = ["prelude.js", "random_inlined_calls.js"]
+numbers = { __seed = 162 }
+texts = { __generator = "../inline_random.js" }
+profile = { __mode = 0 }
+run = { __mode = 1 }
+inlining_only = true
+
+[[program]]
+name = "typed_array_length_getter"
+hot = ["f"]
+files = ["prelude.js", "typed_array_length_getter.js"]
+
+[[program]]
+name = "nan_payload"
+hot = ["copy_add", "copy_add32"]
+files = ["prelude.js", "nan_payload.js"]
+
+[[program]]
+name = "interrupt_handler"
+hot = ["sumArg", "sumLocal", "sumDo", "sumFloats", "sumArray"]
+files = ["prelude.js", "interrupt_handler.js"]
+max_left = 0.6
+profile = { __mode = 0 }
+run = { __mode = 1 }
+
+[[program]]
+name = "interrupt_terminate"
+hot = ["spin"]
+files = ["prelude.js", "interrupt_terminate.js"]
+profile = { __mode = 0 }
+run = { __mode = 1 }
+
+[[program]]
+name = "debugger_loop_breakpoint"
+hot = ["spin"]
+files = ["prelude.js", "debugger_loop_breakpoint.js"]
+max_left = 0.5
+breakpoints = true
+profile = { __mode = 0 }
+run = { __mode = 1 }

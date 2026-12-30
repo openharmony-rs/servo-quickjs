@@ -100,6 +100,14 @@ test262 *args: test262-fetch
     cd {{test262_dir}}
     ./run-test262 -m -c test262.conf -a -T "$(nproc)" {{args}}
 
+# The native tier's pipeline (Q96) on bench/kernels and servo-quickjs/tests/native: profile, translate (also
+# scrambled), build with the checks, compare with the interpreter (e.g. `--sanitize`, `--call-inlining on`).
+[positional-arguments]
+test-native *args:
+    CARGO_TARGET_DIR={{target}} cargo test --release -p qjs-native
+    CARGO_TARGET_DIR={{target}} cargo build --release -p qjs-native
+    python3 tools/qjs-native/check.py --translator {{target}}/release/qjs-native --out {{target}}/native --cc {{clang}} "$@"
+
 # Fail if the QuickJS bindings are out of date.
 check-bindings: gen-bindings
     git diff --exit-code servo-quickjs/src/bindings.rs

@@ -12,13 +12,26 @@
  * (__runOneTimer) are drained inside the phase that queued them. The function named by
  * --result is called after the last phase, outside every phase.
  *
- * Uses only the public quickjs.h API, so it builds against an older engine too.
+ * Uses only the public quickjs.h API, so it builds against an older engine too. With
+ * CONFIG_DEBUGGER, for the tests of native code (tools/qjs-native/check.py), __breakpoint(f, pc,
+ * values) sets a breakpoint at offset pc of f's code that, when it is hit, reads every variable of
+ * every frame as a debugger does, sets every argument and local whose name the object values has
+ * (if given) to its value there, and clears itself; it returns whether an instruction starts there.
+ * With CONFIG_NATIVE, for the same tests, QJS_NATIVE_KERNELS=1 turns the native kernels (Q86) on,
+ * and with QJS_NATIVE_STATS the number of times a kernel ran is printed on stderr. With
+ * RUNNER_TESTS, which those tests define for every build, __interrupt(f, g) calls g with an
+ * interrupt handler that calls f (not while f runs) and returns what f returns as an int (1 ends
+ * the script, a negative number leaves the interrupt for the next poll, Q36; an exception in f
+ * ends the script); it returns what g returns or, if g threw or was ended, the exception and its
+ * stack as a string; __snapshot() raises SIGUSR2 where a handler takes it, as a profiling build
+ * of the tier with QJS_NATIVE_PROFILE_DIR does, which then writes its profile.
  */
 #define _GNU_SOURCE
 #include <inttypes.h>
 #include <linux/perf_event.h>
 #include <malloc.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -165,6 +178,113 @@ static JSValue js_log(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     }
     return JS_UNDEFINED;
 }
+
+#ifdef CONFIG_DEBUGGER
+/* the values of the last __breakpoint, until it is hit */
+static JSValue breakpoint_values;
+
+static int read_frames(JSContext *ctx, JSValueConst script, uint32_t pc, void *opaque)
+{
+    JSStackFrame *sf;
+    for (sf = JS_GetCurrentFrame(JS_GetRuntime(ctx)); sf; sf = JS_GetOlderFrame(sf)) {
+        JSScriptInfo info;
+        JSScriptVariable var;
+        JSValue v;
+        int i;
+        if (JS_GetScriptInfo(JS_GetFrameScript(sf), &info) < 0)
+            continue;
+        for (i = 0; i < info.arg_count + info.var_count; i++) {
+            JSVariableKind kind = i < info.arg_count ? JS_VARIABLE_ARG : JS_VARIABLE_LOCAL;
+            int idx = kind == JS_VARIABLE_ARG ? i : i - info.arg_count;
+            if (!JS_GetFrameVariable(ctx, sf, kind, idx, &v))
+                JS_FreeValue(ctx, v);
+            if (!JS_IsObject(breakpoint_values) || JS_GetScriptVariable(JS_GetFrameScript(sf), kind, idx, &var) < 0 ||
+                var.name == JS_ATOM_NULL)
+                continue;
+            v = JS_GetProperty(ctx, breakpoint_values, var.name);
+            if (!JS_IsUndefined(v))
+                JS_SetFrameVariable(ctx, sf, kind, idx, v);
+        }
+    }
+    JS_FreeValue(ctx, breakpoint_values);
+    breakpoint_values = JS_UNDEFINED;
+    JS_ClearBreakpoint(JS_GetRuntime(ctx), script, pc);
+    return 0;
+}
+
+static JSValue js_breakpoint(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    uint32_t pc;
+    if (JS_ToUint32(ctx, &pc, argv[1]))
+        return JS_EXCEPTION;
+    JS_FreeValue(ctx, breakpoint_values);
+    breakpoint_values = JS_DupValue(ctx, argv[2]);
+    JS_SetBreakpointHandler(JS_GetRuntime(ctx), read_frames, NULL);
+    return JS_NewBool(ctx, JS_SetBreakpoint(ctx, JS_GetFunctionScript(argv[0]), pc) == 0);
+}
+#endif
+
+#ifdef RUNNER_TESTS
+/* the function that the interrupt handler calls, and whether it runs */
+static JSValueConst interrupt_function;
+static int interrupt_running;
+
+static int interrupt_handler(JSRuntime *rt, void *opaque)
+{
+    JSContext *ctx = opaque;
+    JSValue r;
+    int32_t ret = 0;
+    if (interrupt_running)
+        return 0;
+    interrupt_running = 1;
+    r = JS_Call(ctx, interrupt_function, JS_UNDEFINED, 0, NULL);
+    interrupt_running = 0;
+    if (JS_IsException(r)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return 1;
+    }
+    if (JS_ToInt32(ctx, &ret, r)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        ret = 1;
+    }
+    JS_FreeValue(ctx, r);
+    return ret;
+}
+
+static JSValue js_interrupt(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    JSValue r, e, stack;
+    const char *s, *ss;
+    char *buf;
+    interrupt_function = argv[0];
+    JS_SetInterruptHandler(JS_GetRuntime(ctx), interrupt_handler, ctx);
+    r = JS_Call(ctx, argv[1], JS_UNDEFINED, 0, NULL);
+    JS_SetInterruptHandler(JS_GetRuntime(ctx), NULL, NULL);
+    if (!JS_IsException(r))
+        return r;
+    e = JS_GetException(ctx);
+    stack = JS_GetPropertyStr(ctx, e, "stack");
+    s = JS_ToCString(ctx, e);
+    ss = JS_ToCString(ctx, stack);
+    buf = malloc(strlen(s ? s : "?") + strlen(ss ? ss : "?") + 2);
+    sprintf(buf, "%s\n%s", s ? s : "?", ss ? ss : "?");
+    r = JS_NewString(ctx, buf);
+    free(buf);
+    JS_FreeCString(ctx, s);
+    JS_FreeCString(ctx, ss);
+    JS_FreeValue(ctx, stack);
+    JS_FreeValue(ctx, e);
+    return r;
+}
+
+static JSValue js_snapshot(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    struct sigaction sa;
+    if (sigaction(SIGUSR2, NULL, &sa) == 0 && sa.sa_handler != SIG_DFL && sa.sa_handler != SIG_IGN)
+        raise(SIGUSR2);
+    return JS_UNDEFINED;
+}
+#endif
 
 /* A clock that advances by a fixed step per reading, and a seeded Math.random. */
 static const char host_prelude[] =
@@ -341,11 +461,22 @@ static int run(int argc, char **argv)
     int i, rc = 0, from_bytecode = 0;
 
     JS_SetMaxStackSize(rt, 4 * 1024 * 1024);
+#ifdef CONFIG_NATIVE
+    if (getenv("QJS_NATIVE_KERNELS") && !strcmp(getenv("QJS_NATIVE_KERNELS"), "1"))
+        JS_SetNativeKernels(rt, 1);
+#endif
     o = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, o, "log", JS_NewCFunction(ctx, js_log, "log", 1));
     JS_SetPropertyStr(ctx, o, "warn", JS_NewCFunction(ctx, js_log, "warn", 1));
     JS_SetPropertyStr(ctx, o, "error", JS_NewCFunction(ctx, js_log, "error", 1));
     JS_SetPropertyStr(ctx, global, "console", o);
+#ifdef CONFIG_DEBUGGER
+    JS_SetPropertyStr(ctx, global, "__breakpoint", JS_NewCFunction(ctx, js_breakpoint, "__breakpoint", 3));
+#endif
+#ifdef RUNNER_TESTS
+    JS_SetPropertyStr(ctx, global, "__interrupt", JS_NewCFunction(ctx, js_interrupt, "__interrupt", 2));
+    JS_SetPropertyStr(ctx, global, "__snapshot", JS_NewCFunction(ctx, js_snapshot, "__snapshot", 0));
+#endif
     v = JS_Eval(ctx, host_prelude, sizeof(host_prelude) - 1, "<host>", JS_EVAL_TYPE_GLOBAL);
     if (JS_IsException(v))
         return report(ctx, "<host>");
@@ -397,6 +528,13 @@ static int run(int argc, char **argv)
     if (!rc)
         print_results(rt, result);
     free(result);
+#ifdef CONFIG_DEBUGGER
+    JS_FreeValue(ctx, breakpoint_values);
+#endif
+#ifdef CONFIG_NATIVE
+    if (getenv("QJS_NATIVE_STATS"))
+        fprintf(stderr, "native kernels: runs=%" PRIu64 "\n", JS_GetNativeKernelRuns(rt));
+#endif
     JS_FreeValue(ctx, global);
     JS_FreeContext(ctx);
     JS_FreeRuntime(rt);
