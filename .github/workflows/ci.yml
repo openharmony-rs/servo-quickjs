@@ -163,6 +163,41 @@ jobs:
       - name: test262 under ASan, LSan and UBSan
         run: just test262
 
+  native:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        # Under ASan and UBSan with the checks of CONFIG_NATIVE_VERIFY and the debugger; again
+        # without the debugger and with call inlining on (Q85), which changes the bytecode that
+        # native code is matched by; and as built for use, without the sanitizers and the checks,
+        # by GCC with FMA instructions, which it would fuse a multiply and an add with. Each also
+        # uses profiles of a build that differs in the debugger or in call inlining (--cross).
+        # And as the shim's default build is: with the debugger, without the checks, which hand
+        # every due poll for interrupts over to the interpreter.
+        args:
+          - "--sanitize --debugger --cross debugger"
+          - "--sanitize --call-inlining on --cross call-inlining"
+          - "--no-verify --cross debugger,call-inlining --cc gcc --cflag=-mfma"
+          - "--no-verify --debugger"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      # The runner links clang's own sanitizer runtimes.
+      - name: Sanitizer runtimes and symbolizer
+        run: |
+          if ! echo 'int main(void) { return 0; }' | "$CLANG" -fsanitize=address,undefined -x c - -o /dev/null; then
+            sudo apt-get update && sudo apt-get install -y "libclang-rt-${CLANG#clang-}-dev"
+          fi
+          if ! command -v "${CLANG/clang/llvm-symbolizer}" > /dev/null; then
+            sudo apt-get update && sudo apt-get install -y "${CLANG/clang/llvm}"
+          fi
+          symbolizer=$(command -v "${CLANG/clang/llvm-symbolizer}")
+          echo "ASAN_SYMBOLIZER_PATH=$symbolizer" >> "$GITHUB_ENV"
+      - name: Native code pipeline
+        run: just test-native ${{ matrix.args }}
+
   fuzz:
     runs-on: ubuntu-24.04
     steps:
