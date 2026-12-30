@@ -50,6 +50,52 @@ fn main() {
     {
         build.define("JS_NO_NAN_BOXING", None);
     }
+    // Native code for bytecode functions (Q96), compiled out by default: `SERVO_QUICKJS_NATIVE=1`
+    // compiles the tier in, without native code; `SERVO_QUICKJS_NATIVE_INCLUDE=<absolute path>` with
+    // the C file that tools/qjs-native made from a profile; `SERVO_QUICKJS_NATIVE_PROFILE=1` with the
+    // profiler, which writes the profiles of every runtime to `QJS_NATIVE_PROFILE_DIR`;
+    // `SERVO_QUICKJS_NATIVE_VERIFY=1` with the checks of the native code against the interpreter,
+    // for tests. A runtime runs native code when `JS_SetNativeCode` turns it on. The engine reads
+    // the variables `QJS_NATIVE*` only in the profiling and the checking builds, or with
+    // `SERVO_QUICKJS_NATIVE_ENV=1`.
+    for var in [
+        "SERVO_QUICKJS_NATIVE",
+        "SERVO_QUICKJS_NATIVE_PROFILE",
+        "SERVO_QUICKJS_NATIVE_INCLUDE",
+        "SERVO_QUICKJS_NATIVE_VERIFY",
+        "SERVO_QUICKJS_NATIVE_ENV",
+    ] {
+        println!("cargo:rerun-if-env-changed={var}");
+    }
+    let native_include = std::env::var("SERVO_QUICKJS_NATIVE_INCLUDE").ok();
+    let native_profile = std::env::var("SERVO_QUICKJS_NATIVE_PROFILE").as_deref() == Ok("1");
+    let native_verify = std::env::var("SERVO_QUICKJS_NATIVE_VERIFY").as_deref() == Ok("1");
+    if std::env::var("SERVO_QUICKJS_NATIVE").as_deref() == Ok("1")
+        || native_profile
+        || native_include.is_some()
+    {
+        build.define("CONFIG_NATIVE", None);
+        build.define(
+            "CONFIG_NATIVE_ENGINE_ID",
+            format!("0x{:016x}ull", native_engine_id(dir)).as_str(),
+        );
+        if native_profile
+            || native_verify
+            || std::env::var("SERVO_QUICKJS_NATIVE_ENV").as_deref() == Ok("1")
+        {
+            build.define("CONFIG_NATIVE_ENV", None);
+        }
+        if native_profile {
+            build.define("CONFIG_NATIVE_PROFILE", None);
+        }
+        if native_verify {
+            build.define("CONFIG_NATIVE_VERIFY", None);
+        }
+        if let Some(file) = &native_include {
+            build.define("CONFIG_NATIVE_INCLUDE", format!("\"{file}\"").as_str());
+            println!("cargo:rerun-if-changed={file}");
+        }
+    }
     // Every pointer QuickJS boxes is checked to fit; `JSValue::mkptr_checked` is for those of Rust.
     build.define("JS_NAN_BOX_CHECK_POINTERS", None);
     // `src/lib.rs` defines `JSValue` in the representation the header selects for this target.
@@ -79,6 +125,37 @@ fn main() {
     println!("cargo:rerun-if-changed=quickjs");
     println!("cargo:rerun-if-changed=src/static_wrappers.c");
     println!("cargo:rerun-if-changed=src/jsvalue_layout.c");
+}
+
+/// The engine sources that native code (Q96) relies on beyond the bytecode it is matched by:
+/// the magic numbers of builtins, the layout of structures, what instructions do.
+/// `tools/qjs-native/check.py` has the same list.
+const NATIVE_ENGINE_FILES: [&str; 11] = [
+    "quickjs.c",
+    "quickjs.h",
+    "quickjs-atom.h",
+    "quickjs-opcode.h",
+    "quickjs-native.h",
+    "quickjs-native-rt.h",
+    "quickjs-native-op.h",
+    "quickjs-native-cfuncs.h",
+    "cutils.h",
+    "list.h",
+    "dtoa.h",
+];
+
+/// The identity of `NATIVE_ENGINE_FILES`, which profiles carry and generated code checks at
+/// compile time: FNV-1a over their bytes but carriage returns, as `check.py` computes it.
+fn native_engine_id(dir: &Path) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for name in NATIVE_ENGINE_FILES {
+        for b in std::fs::read(dir.join(name)).unwrap() {
+            if b != b'\r' {
+                h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+    }
+    h
 }
 
 /// Whether `quickjs.h` defines `JS_NAN_BOXING` with the build's target, flags and defines.

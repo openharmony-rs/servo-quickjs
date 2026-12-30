@@ -22,6 +22,8 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  * THE SOFTWARE.
  */
+/* Servo: with JS_INTERP_OPS_PASS, only the instructions of JS_CallInternal() (Q96) */
+#ifndef JS_INTERP_OPS_PASS
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdarg.h>
@@ -341,6 +343,8 @@ typedef struct {
 /* end JS Malloc */
 
 #define JS_SHAPE_RING_SIZE 32 /* Servo: a power of two (Q65) */
+#define JS_NATIVE_EPOCH_COUNT 256 /* Servo: a power of two (Q96) */
+#define JS_SHAPE_ID_FIRST 16 /* Servo: the ids below are no shape's (Q96) */
 
 struct JSRuntime {
     JSMallocContext malloc_ctx;
@@ -417,6 +421,46 @@ struct JSRuntime {
     uint8_t native_kernel_failed_checks[2];
     JSAtom native_kernel_atoms[10];
     uint64_t native_kernel_runs;
+#ifdef CONFIG_NATIVE
+    /* Servo: native code for bytecode functions (JS_SetNativeCode, Q96) */
+    BOOL native_enabled;
+    /* functions attached; calls entered, left to the interpreter where native code was
+       not made to leave; functions whose native code no longer runs for that */
+    uint64_t native_stats[4];
+    /* of 256 calls of a function, how many may leave like that (255: any number) */
+    uint8_t native_max_lefts;
+#ifdef CONFIG_NATIVE_VERIFY
+    BOOL native_loop_always; /* tests: every loop is offered to native code at once */
+    BOOL native_loop_only; /* tests: native code is entered at loops only */
+#define JS_NATIVE_LOOP_ALWAYS (rt->native_loop_always)
+#else
+#define JS_NATIVE_LOOP_ALWAYS 0
+#endif
+    /* with CONFIG_NATIVE_ENV: 1, say on stderr what gets native code and what leaves it; 2,
+       only what gets it */
+    int native_trace;
+#ifdef CONFIG_NATIVE_ENV
+    uint64_t native_handovers; /* returns to the interpreter where native code was made to leave */
+    uint64_t native_ran; /* entries that native code did not refuse */
+#endif
+    uint32_t shape_id; /* the last shape id given */
+    /* NULL until a function first gets native code, then JS_NATIVE_EPOCH_COUNT epochs of
+       the atoms (by their low bits), which change when a prototype that a cache of native
+       code walked through gains or loses such a property, all of them when one changes its
+       prototype; and per block of JS_NATIVE_IC_BLOCK entries of js_native_gen_table[] the
+       caches of each entry (nat_ics()): a block and an entry's caches are allocated when a
+       function first gets that entry's code */
+    uint32_t *ic_epoch;
+    struct JSNativeIC ***native_ics;
+#ifdef CONFIG_NATIVE_PROFILE
+    BOOL native_profile;
+    BOOL prof_unlisted; /* with CONFIG_NATIVE_ENV: not among the runtimes written at exit */
+    uint32_t prof_snapshots; /* with CONFIG_NATIVE_ENV: js_native_env_snapshots when it last looked */
+    uint32_t prof_file; /* with CONFIG_NATIVE_ENV: the number of its file in QJS_NATIVE_PROFILE_DIR */
+    struct JSFunctionBytecode **prof_funcs;
+    int prof_count, prof_size;
+#endif
+#endif
     /* Servo: host job queue */
     JSEnqueueJobHook *enqueue_job_hook;
     void *enqueue_job_opaque;
@@ -526,6 +570,13 @@ struct JSClass {
 #define JS_MODE_STRICT (1 << 0)
 #define JS_MODE_ASYNC  (1 << 2) /* async function */
 #define JS_MODE_BACKTRACE_BARRIER (1 << 3) /* stop backtrace before this frame */
+#if defined(CONFIG_NATIVE) && defined(CONFIG_DEBUGGER)
+/* Servo: native code runs the frame, with its arguments and locals in C variables,
+   so the debugger does not read or write them (Q96) */
+#define JS_MODE_NATIVE (1 << 4)
+#else
+#define JS_MODE_NATIVE 0
+#endif
 
 typedef struct JSStackFrame {
     struct JSStackFrame *prev_frame; /* NULL if first stack frame */
@@ -888,7 +939,11 @@ typedef struct JSFunctionBytecode {
     uint8_t has_statement_positions : 1; /* Servo: in the runtime's table (Q49) */
     uint8_t is_inlinable : 1; /* Servo: while compiling, calls to it can be inlined (Q85) */
     uint8_t native_kernel_checked : 1; /* Servo: its kernel gave what its code gives (Q86) */
-    /* XXX: 5 bits available */
+    uint8_t native_state : 2; /* Servo: JS_NATIVE_STATE_x, with CONFIG_NATIVE (Q96) */
+#ifdef CONFIG_NATIVE_ENV
+    uint8_t native_ran : 1; /* Servo: its native code ran (Q96, QJS_NATIVE_TRACE) */
+#endif
+    /* XXX: 3 bits available */
     uint8_t *byte_code_buf; /* (self pointer) */
     int byte_code_len;
     JSAtom func_name;
@@ -899,11 +954,22 @@ typedef struct JSFunctionBytecode {
     uint16_t defined_arg_count; /* for length function property */
     uint16_t stack_size; /* maximum stack size */
     uint16_t var_ref_count; /* number of local variable references */
+#ifdef CONFIG_NATIVE
+    /* Servo (Q96), in what is padding otherwise: see js_native_left(); the entry of
+       js_native_gen_table[] if native_state is JS_NATIVE_STATE_ATTACHED */
+    uint8_t native_enters, native_lefts;
+    uint32_t native_index;
+#endif
     JSContext *realm; /* function realm */
     JSScriptOrModule *script_or_module; /* Servo: counted, or NULL */
     JSValue *cpool; /* constant pool (self pointer) */
     int cpool_count;
     int closure_var_count;
+#ifdef CONFIG_NATIVE_PROFILE
+    /* Servo (Q96): before 'debug', which bytecode without debug info is allocated without */
+    struct JSNativeProfSlot *prof; /* per bytecode offset, or NULL */
+    uint32_t prof_id;
+#endif
     struct {
         /* debug info, move to separate structure to save memory? */
         JSAtom filename;
@@ -920,6 +986,88 @@ typedef struct JSFunctionBytecode {
         JSScriptSource *source;
     } debug;
 } JSFunctionBytecode;
+
+#ifdef CONFIG_NATIVE
+/* Servo: native code for bytecode functions (Q96). A native function runs on the frame
+   JS_CallInternal() made, from the function's first instruction, and returns with the
+   frame as the interpreter would have it at 'pc': the interpreter can always go on. */
+enum {
+    JS_NATIVE_STATE_UNKNOWN = 0, /* not looked up yet */
+    /* bits, so that the tests of a call are of one bit */
+    JS_NATIVE_STATE_NONE = 1 << 0,
+    JS_NATIVE_STATE_ATTACHED = 1 << 1,
+};
+
+typedef struct JSNativeState {
+    JSValue *sp; /* in, out */
+    const uint8_t *pc; /* in, out: as the interpreter's, after the opcode of the instruction */
+    JSValue ret_val; /* out, with JS_NATIVE_RETURN */
+    JSValue *arg_buf, *var_buf, *stack_buf;
+    JSVarRef **var_refs;
+    JSStackFrame *sf;
+    JSFunctionBytecode *b;
+    JSContext *caller_ctx;
+    JSValue this_obj, new_target, func_obj;
+    JSValue *argv;
+    int argc;
+    uint32_t enter_pos; /* in: 0, or one more than the position of the loop the interpreter is at */
+} JSNativeState;
+
+enum {
+    JS_NATIVE_EXCEPTION = -1, /* go to the interpreter's exception handling at 'pc' */
+    JS_NATIVE_RESUME = 0, /* the interpreter goes on at 'pc': something was not as assumed */
+    JS_NATIVE_RETURN = 1, /* the function returns 'ret_val'; the frame is freed up to 'sp' */
+    JS_NATIVE_HANDOVER = 2, /* the interpreter goes on at 'pc', as the native code was made to do there */
+    JS_NATIVE_REFUSED = 3, /* nothing was done: the frame is not what the code at 'enter_pos' expects */
+    /* the jump back to the loop at 'pc' is due to poll for interrupts: the interpreter polls,
+       so that the handler runs while it has the frame, and gives the loop back */
+    JS_NATIVE_POLL = 4,
+};
+
+#define JS_NATIVE_MAX_LEFTS 64
+
+typedef int JSNativeFunc(JSContext *ctx, JSNativeState *st);
+
+/* what JS_CallInternal() needs to go on with a frame of js_native_call() */
+typedef struct JSNativeResume {
+    JSStackFrame *sf;
+    JSValue *local_buf, *sp;
+    const uint8_t *pc; /* the instruction to go on with, or after its opcode for an exception */
+    BOOL exception;
+    BOOL left; /* to count with js_native_left() */
+    BOOL poll; /* JS_NATIVE_POLL */
+} JSNativeResume;
+
+typedef struct JSNativeEntry {
+    uint64_t fingerprint; /* js_native_fingerprint() of the bytecode it was made from */
+    uint8_t sha[16]; /* js_native_sha() of it */
+    uint32_t byte_code_len;
+    uint32_t ic_count; /* its caches, which a runtime allocates when a function gets it */
+    JSNativeFunc *func;
+    const char *name;
+} JSNativeEntry;
+
+static const JSNativeEntry *js_native_lookup(JSRuntime *rt, JSFunctionBytecode *b, BOOL in_loop);
+static inline BOOL js_native_runnable(JSRuntime *rt, const JSFunctionBytecode *b);
+static inline JSNativeFunc *js_native_func(const JSFunctionBytecode *b);
+static void js_native_left(JSRuntime *rt, JSFunctionBytecode *b, const uint8_t *pc);
+static void js_native_all_changed(JSRuntime *rt);
+static void js_native_ic_free(JSRuntime *rt);
+#ifdef CONFIG_NATIVE_ENV
+static void js_native_env_init(JSRuntime *rt);
+static void js_native_env_exit(JSRuntime *rt);
+static void js_native_ran(JSRuntime *rt, JSFunctionBytecode *b);
+#ifdef CONFIG_NATIVE_PROFILE
+static uint32_t js_native_env_snapshots;
+static void js_native_env_snapshot(JSRuntime *rt);
+#endif
+#endif
+#ifdef CONFIG_NATIVE_PROFILE
+static void js_native_profile_release(JSRuntime *rt);
+static void __js_native_profile_step(JSFunctionBytecode *b, const uint8_t *pc,
+                                     JSValue *sp, JSValue *stack_buf);
+#endif
+#endif
 
 typedef struct JSBoundFunction {
     JSValue func_obj;
@@ -1190,6 +1338,11 @@ struct JSShape {
     int prop_size; /* allocated properties */
     int prop_count; /* include deleted properties */
     int deleted_prop_count;
+#ifdef CONFIG_NATIVE
+    /* Servo: new whenever the shape is made or changed in place, so that the caches of
+       native code can tell shapes apart (Q96) */
+    uint32_t id;
+#endif
     JSShape *shape_hash_next; /* in JSRuntime.shape_hash[h] list */
     JSObject *proto;
     /* Servo: counted, a hashed shape with one property less that this
@@ -1229,6 +1382,7 @@ struct JSObject {
     uint8_t is_global_object : 1; /* Servo: u.global_object is used, whatever the class */
     uint8_t is_prototype : 1; /* Servo: the prototype of some shape */
     uint8_t in_proto_cache : 1; /* Servo: met by a JS_HasPropertyCached() lookup (see proto_epoch) */
+    uint8_t ic_watched : 1; /* Servo: a prototype that a cache of native code walked through (see ic_epoch) */
     uint16_t class_id; /* see JS_CLASS_x */
     /* count the number of weak references to this object. The object
        structure is freed only if header.ref_count = 0 and
@@ -1657,6 +1811,57 @@ static JSVarRef *js_global_object_find_uninitialized_var(JSContext *ctx, JSObjec
 static int typed_array_init(JSContext *ctx, JSValueConst obj,
                             JSValue buffer, uint64_t offset, uint64_t len,
                             BOOL track_rab);
+#ifdef CONFIG_NATIVE_INCLUDE
+/* Servo (Q96): helpers that JS_CallInternal() inlines because it is their only caller, or
+   one of few. The functions of generated code that run single instructions
+   (quickjs-native-op.h) call them too, which would leave them out of line and the
+   interpreter slower: with generated code they are inlined everywhere, so that
+   JS_CallInternal() is the same whichever generated code is compiled in. */
+static force_inline int JS_EnqueueJob2(JSContext *ctx, JSJobFunc *job_func,
+                                       int argc, JSValueConst *argv, BOOL no_exception,
+                                       JSValueConst promise, JSValueConst host_defined);
+static force_inline int js_method_set_properties(JSContext *ctx, JSValueConst func_obj,
+                                                 JSAtom name, int flags, JSValueConst home_obj);
+static force_inline JSValue JS_ThrowReferenceErrorUninitialized2(JSContext *ctx,
+                                                                 JSFunctionBytecode *b,
+                                                                 int idx, BOOL is_ref);
+static force_inline int JS_DefinePrivateField(JSContext *ctx, JSValueConst obj,
+                                              JSValueConst name, JSValue val);
+static force_inline JSValue JS_GetPrivateField(JSContext *ctx, JSValueConst obj,
+                                               JSValueConst name);
+static force_inline int JS_SetPrivateField(JSContext *ctx, JSValueConst obj,
+                                           JSValueConst name, JSValue val);
+static force_inline int JS_AddBrand(JSContext *ctx, JSValueConst obj, JSValueConst home_obj);
+static force_inline JSValue js_create_array_free(JSContext *ctx, int len, JSValue *tab);
+static force_inline BOOL js_object_has_name(JSContext *ctx, JSValueConst obj);
+static force_inline int JS_DefineObjectName(JSContext *ctx, JSValueConst obj,
+                                            JSAtom name, int flags);
+static force_inline int JS_GetGlobalVarRef(JSContext *ctx, JSAtom prop, JSValue *sp);
+static force_inline JSBigInt *js_bigint_new_ui64(JSContext *ctx, uint64_t a);
+static force_inline int js_strict_eq_atom(JSContext *ctx, JSValueConst v, JSAtom atom);
+static force_inline int js_operator_in(JSContext *ctx, JSValue *sp);
+static force_inline int js_operator_private_in(JSContext *ctx, JSValue *sp);
+static force_inline int js_has_unscopable(JSContext *ctx, JSValueConst obj, JSAtom atom);
+static force_inline int js_operator_instanceof(JSContext *ctx, JSValue *sp);
+static force_inline int js_operator_delete(JSContext *ctx, JSValue *sp);
+static force_inline JSValue js_build_arguments(JSContext *ctx, int argc, JSValueConst *argv);
+static force_inline JSValue js_build_mapped_arguments(JSContext *ctx, int argc,
+                                                      JSValueConst *argv,
+                                                      JSStackFrame *sf, int arg_count);
+static force_inline JSValue build_for_in_iterator(JSContext *ctx, JSValue obj);
+static force_inline int js_for_in_start(JSContext *ctx, JSValue *sp);
+static force_inline int js_for_in_prepare_prototype_chain_enum(JSContext *ctx,
+                                                               JSValueConst enum_obj);
+static force_inline int js_for_in_next(JSContext *ctx, JSValue *sp);
+static force_inline int js_for_of_next(JSContext *ctx, JSValue *sp, int offset);
+static force_inline int js_append_enumerate(JSContext *ctx, JSValue *sp);
+static force_inline int js_op_define_class(JSContext *ctx, JSValue *sp,
+                                           JSAtom class_name, int class_flags,
+                                           JSVarRef **cur_var_refs,
+                                           JSStackFrame *sf, BOOL is_computed_name);
+static force_inline JSValue js_dynamic_import(JSContext *ctx, JSValueConst specifier,
+                                              JSValueConst options);
+#endif
 
 
 static const JSClassExoticMethods js_arguments_exotic_methods;
@@ -2455,6 +2660,9 @@ JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque)
     JS_UpdateStackTop(rt);
 
     rt->current_exception = JS_UNINITIALIZED;
+#if defined(CONFIG_NATIVE) && defined(CONFIG_NATIVE_ENV)
+    js_native_env_init(rt); /* Servo (Q96) */
+#endif
 
 #if defined(JS_NAN_BOXING) && defined(JS_PTR64)
     js_check_nan_box_addresses(rt); /* Servo (patch Q71) */
@@ -2621,6 +2829,51 @@ uint64_t JS_GetNativeKernelRuns(JSRuntime *rt)
 {
     return rt->native_kernel_runs;
 }
+
+#ifdef CONFIG_NATIVE
+static void js_native_set(JSRuntime *rt, BOOL enable);
+
+/* Servo (patch Q96): whether bytecode functions run the native code the build has for
+   them; a function looks for it at its first call */
+void JS_SetNativeCode(JSRuntime *rt, JS_BOOL enable)
+{
+    js_native_set(rt, enable);
+}
+
+JS_BOOL JS_GetNativeCode(JSRuntime *rt)
+{
+    return rt->native_enabled;
+}
+
+/* Servo (patch Q96) */
+void JS_GetNativeCodeStats(JSRuntime *rt, uint64_t stats[4])
+{
+    memcpy(stats, rt->native_stats, sizeof(rt->native_stats));
+}
+#else
+void JS_SetNativeCode(JSRuntime *rt, JS_BOOL enable)
+{
+}
+
+JS_BOOL JS_GetNativeCode(JSRuntime *rt)
+{
+    return FALSE;
+}
+
+void JS_GetNativeCodeStats(JSRuntime *rt, uint64_t stats[4])
+{
+    memset(stats, 0, sizeof(stats[0]) * 4);
+}
+
+void JS_SetNativeProfile(JSRuntime *rt, JS_BOOL enable)
+{
+}
+
+int JS_DumpNativeProfile(JSContext *ctx, const char *filename)
+{
+    return -1;
+}
+#endif
 
 #define malloc(s) malloc_is_forbidden(s)
 #define free(p) free_is_forbidden(p)
@@ -2814,6 +3067,12 @@ void JS_FreeRuntimeWithCallback(JSRuntime *rt, JSRuntimeShutdownCallback *callba
     js_free_rt(rt, rt->proto_cache);
     rt->proto_cache = NULL;
 
+#if defined(CONFIG_NATIVE) && defined(CONFIG_NATIVE_ENV)
+    js_native_env_exit(rt); /* Servo (Q96) */
+#endif
+#if defined(CONFIG_NATIVE) && defined(CONFIG_NATIVE_PROFILE)
+    js_native_profile_release(rt); /* Servo (Q96) */
+#endif
     /* Servo (Q65) */
     rt->shape_ring_enabled = FALSE;
     js_shape_ring_clear(rt);
@@ -2892,6 +3151,9 @@ void JS_FreeRuntimeWithCallback(JSRuntime *rt, JSRuntimeShutdownCallback *callba
 #endif
     for(i = 0; i < countof(rt->native_kernel_atoms); i++) /* Servo (Q86) */
         JS_FreeAtomRT(rt, rt->native_kernel_atoms[i]);
+#ifdef CONFIG_NATIVE
+    js_native_ic_free(rt); /* Servo (Q96) */
+#endif
 
     /* free the classes */
     for(i = 0; i < rt->class_count; i++) {
@@ -3105,6 +3367,9 @@ void JS_SetClassProto(JSContext *ctx, JSClassID class_id, JSValue obj)
     JSRuntime *rt = ctx->rt;
     assert(class_id < rt->class_count);
     set_value(ctx, &ctx->class_proto[class_id], obj);
+#ifdef CONFIG_NATIVE
+    js_native_all_changed(rt); /* Servo: the prototypes of primitives (Q96) */
+#endif
 }
 
 JSValue JS_GetClassProto(JSContext *ctx, JSClassID class_id)
@@ -5621,8 +5886,70 @@ static int init_shape_hash(JSRuntime *rt)
     if (!rt->shape_hash)
         return -1;
     rt->shape_ring_enabled = TRUE; /* Servo (Q65) */
+#ifdef CONFIG_NATIVE
+    rt->shape_id = JS_SHAPE_ID_FIRST; /* Servo (Q96) */
+#ifdef CONFIG_NATIVE_VERIFY
+    /* the ids wrap around soon, and so do the epochs (js_native_ic_alloc()) */
+    rt->shape_id = UINT32_MAX - 100000;
+#endif
+#endif
     return 0;
 }
+
+#ifdef CONFIG_NATIVE
+/* Servo: shape ids and epochs for the caches of native code (Q96). A cache holds for a
+   receiver while its shape has the id the cache was filled with; what it says about the
+   prototypes holds while the epoch of the atom is unchanged. */
+static void js_native_ic_flush(JSRuntime *rt);
+
+static no_inline void js_shape_ids_wrapped(JSRuntime *rt)
+{
+    struct list_head *el;
+    JSGCObjectHeader *gp;
+    uint32_t id = JS_SHAPE_ID_FIRST;
+
+    js_native_ic_flush(rt);
+    list_for_each(el, &rt->gc_obj_list) {
+        gp = list_entry(el, JSGCObjectHeader, link);
+        if (js_rc(gp)->gc_obj_type == JS_GC_OBJ_TYPE_SHAPE)
+            ((JSShape *)gp)->id = id++;
+    }
+    rt->shape_id = id;
+}
+
+static inline void js_shape_new_id(JSRuntime *rt, JSShape *sh)
+{
+    if (unlikely(rt->shape_id == UINT32_MAX))
+        js_shape_ids_wrapped(rt);
+    sh->id = ++rt->shape_id;
+}
+
+/* a prototype that caches walked through gains or loses 'atom' (only caches mark
+   prototypes, so the epochs exist) */
+static inline void js_native_atom_changed(JSRuntime *rt, JSAtom atom)
+{
+    if (unlikely(++rt->ic_epoch[atom & (JS_NATIVE_EPOCH_COUNT - 1)] == 0))
+        js_native_ic_flush(rt);
+}
+
+/* such a prototype changes its prototype, or the prototype of a class changes */
+static no_inline void js_native_all_changed(JSRuntime *rt)
+{
+    BOOL wrapped = FALSE;
+    int i;
+
+    if (!rt->ic_epoch)
+        return;
+    for(i = 0; i < JS_NATIVE_EPOCH_COUNT; i++) {
+        if (++rt->ic_epoch[i] == 0)
+            wrapped = TRUE;
+    }
+    if (wrapped)
+        js_native_ic_flush(rt);
+}
+#else
+#define js_shape_new_id(rt, sh) ((void)0)
+#endif
 
 /* same magic hash multiplier as the Linux kernel */
 static uint32_t shape_hash(uint32_t h, uint32_t val)
@@ -5718,6 +6045,7 @@ static inline JSShape *js_new_shape_nohash(JSContext *ctx, JSObject *proto,
     sh->deleted_prop_count = 0;
     sh->is_hashed = FALSE;
     sh->chain_reach = 0; /* Servo (Q65) */
+    js_shape_new_id(rt, sh); /* Servo (Q96) */
     return sh;
 }
 
@@ -5771,6 +6099,7 @@ static JSShape *js_clone_shape(JSContext *ctx, JSShape *sh1)
     sh->is_hashed = FALSE;
     sh->chain_reach = 0; /* Servo (Q65) */
     sh->parent = NULL; /* Servo (Q65) */
+    js_shape_new_id(ctx->rt, sh); /* Servo (Q96) */
     if (sh->proto) {
         JS_DupValue(ctx, JS_MKPTR(JS_TAG_OBJECT, sh->proto));
     }
@@ -5864,6 +6193,7 @@ static no_inline int resize_properties(JSContext *ctx, JSShape **psh,
 
     memcpy(&sh->header + 1, &old_sh->header + 1,
            sizeof(JSShape) - sizeof(JSGCObjectHeader));
+    js_shape_new_id(ctx->rt, sh); /* Servo (Q96) */
     
     if (new_hash_size != (sh->prop_hash_mask + 1)) {
         /* resize the hash table and the properties */
@@ -5927,6 +6257,7 @@ static int compact_properties(JSContext *ctx, JSObject *p)
 
     memcpy(&sh->header + 1, &old_sh->header + 1,
            sizeof(JSShape) - sizeof(JSGCObjectHeader));
+    js_shape_new_id(ctx->rt, sh); /* Servo (Q96) */
 
     memset(sh->hash_table, 0, sizeof(sh->hash_table[0]) * new_hash_size);
     sh->prop_hash_mask = new_hash_mask;
@@ -5972,6 +6303,7 @@ static int add_shape_property(JSContext *ctx, JSShape **psh,
     uint32_t hash_mask, new_shape_hash = 0;
     intptr_t h;
 
+    js_shape_new_id(rt, sh); /* Servo (Q96) */
     /* update the shape hash */
     if (sh->is_hashed) {
         js_shape_hash_unlink(rt, sh);
@@ -6110,6 +6442,7 @@ static JSShape *js_chain_shape_copy(JSRuntime *rt, JSShape *sh, int prop_size)
         JS_DupValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, new_sh->proto));
     new_sh->prop_hash_mask = hash_size - 1;
     new_sh->prop_size = prop_size;
+    js_shape_new_id(rt, new_sh); /* Servo (Q96) */
     memset(new_sh->hash_table, 0, sizeof(new_sh->hash_table[0]) * hash_size);
     pr = get_shape_prop(new_sh);
     memcpy(pr, get_shape_prop(sh), sizeof(pr[0]) * sh->prop_count);
@@ -6288,6 +6621,9 @@ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID clas
     p->is_global_object = 0;
     p->is_prototype = 0;
     p->in_proto_cache = 0;
+#ifdef CONFIG_NATIVE
+    p->ic_watched = 0; /* Servo (Q96) */
+#endif
     p->weakref_count = 0;
     p->u.opaque = NULL;
     p->shape = sh;
@@ -8899,6 +9235,10 @@ static int JS_SetPrototypeInternal(JSContext *ctx, JSValueConst obj,
         proto->is_prototype = TRUE;
     if (p->in_proto_cache)
         js_prototypes_changed(ctx->rt);
+#ifdef CONFIG_NATIVE
+    if (p->ic_watched) /* Servo (Q96) */
+        js_native_all_changed(ctx->rt);
+#endif
     p->is_std_array_prototype = FALSE; 
     return TRUE;
 }
@@ -9114,6 +9454,8 @@ static int JS_AutoInitProperty(JSContext *ctx, JSObject *p, JSAtom prop,
     js_autoinit_free(ctx->rt, pr);
     prs->flags &= ~JS_PROP_TMASK;
     pr->u.value = JS_UNDEFINED;
+    /* Servo: 'func' may have run code, and the flags change below (Q96) */
+    js_shape_new_id(ctx->rt, p->shape);
     if (JS_IsException(val))
         return -1;
     if (id == JS_AUTOINIT_ID_MODULE_NS &&
@@ -10128,6 +10470,10 @@ static JSProperty *add_property(JSContext *ctx,
 
     if (unlikely(p->in_proto_cache))
         js_prototypes_changed(ctx->rt);
+#ifdef CONFIG_NATIVE
+    if (unlikely(p->ic_watched)) /* Servo (Q96) */
+        js_native_atom_changed(ctx->rt, prop);
+#endif
     if (unlikely(__JS_AtomIsTaggedInt(prop))) {
         /* update is_std_array_prototype */
         if (unlikely(p->is_std_array_prototype)) {
@@ -10302,6 +10648,10 @@ static int delete_property(JSContext *ctx, JSObject *p, JSAtom atom)
             sh->deleted_prop_count++;
             if (unlikely(p->in_proto_cache))
                 js_prototypes_changed(ctx->rt);
+#ifdef CONFIG_NATIVE
+            if (unlikely(p->ic_watched)) /* Servo (Q96) */
+                js_native_atom_changed(ctx->rt, atom);
+#endif
             /* free the entry */
             pr1 = &p->prop[h - 1];
             if (unlikely(p->is_global_object /* Servo */)) {
@@ -11300,6 +11650,8 @@ static int js_shape_prepare_update(JSContext *ctx, JSObject *p,
             sh->is_hashed = FALSE;
         }
     }
+    /* Servo: the caller changes the shape (Q96) */
+    js_shape_new_id(ctx->rt, p->shape);
     return 0;
 }
 
@@ -11422,6 +11774,9 @@ int JS_DefineProperty(JSContext *ctx, JSValueConst this_obj,
                             goto not_configurable;
                         }
                     }
+                    /* Servo: the accessors change in place below, which the caches of
+                       native code see by the shape's id (Q96) */
+                    js_shape_new_id(ctx->rt, p->shape);
                 }
                 if (flags & JS_PROP_HAS_GET) {
                     if (pr->u.getset->getter)
@@ -18432,6 +18787,7 @@ static JSVarRef *js_closure_define_global_var(JSContext *ctx, JSClosureVar *cv,
                     assert((prs->flags & JS_PROP_TMASK) == JS_PROP_VARREF);
                     prs->flags = (prs->flags & ~JS_PROP_C_W_E) | flags;
                 }
+                js_shape_new_id(ctx->rt, p->shape); /* Servo: flags changed in place (Q96) */
                 var_ref->is_const = FALSE;
             }
             return var_ref;
@@ -18796,6 +19152,9 @@ static void close_lexical_var(JSContext *ctx, JSFunctionBytecode *b,
 
 #define JS_CALL_FLAG_COPY_ARGV   (1 << 1)
 #define JS_CALL_FLAG_GENERATOR   (1 << 2)
+/* Servo: func_obj points to a JSNativeResume: go on with a frame that js_native_call()
+   made and native code left (Q96) */
+#define JS_CALL_FLAG_NATIVE      (1 << 3)
 
 static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
                                   JSValueConst this_obj,
@@ -19662,6 +20021,9 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
     const uint8_t *pc;
     int opcode, arg_allocated_size, i;
     JSValue *local_buf, *stack_buf, *var_buf, *arg_buf, *sp, ret_val, *pval;
+#ifdef CONFIG_NATIVE
+    uint32_t native_enter_pos; /* Servo (Q96) */
+#endif
     JSVarRef **var_refs;
     size_t alloca_size;
 
@@ -19686,7 +20048,11 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
 #include "quickjs-opcode.h"
         [ OP_COUNT ... 255 ] = &&case_default
     };
+#if defined(CONFIG_NATIVE) && defined(CONFIG_NATIVE_PROFILE)
+#define SWITCH(pc)      goto *dispatch_table[(unlikely(b->prof) ? __js_native_profile_step(b, pc, sp, stack_buf) : (void)0, opcode = *pc++)];
+#else
 #define SWITCH(pc)      goto *dispatch_table[opcode = *pc++];
+#endif
 #ifdef CONFIG_DEBUGGER
 #define REDISPATCH(op)  goto *dispatch_table[opcode = (op)]
 #endif
@@ -19699,6 +20065,54 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
 #define BREAK           SWITCH(pc)
 #endif
 
+#if defined(CONFIG_NATIVE) && !defined(JS_INTERP_OPS_PASS)
+    /* Servo (Q96): the poll of a jump that may be the end of a loop's body. When it is time
+       to look for interrupts, it is also time to see whether the function has native code
+       that can take the loop over: so a loop has run for a while before that is tried, and
+       the test costs the interpreter nothing otherwise. */
+#define JS_POLL_INTERRUPTS_LOOP() do {                                  \
+        if (unlikely(--ctx->interrupt_counter <= 0 || JS_NATIVE_LOOP_ALWAYS)) { \
+            if (ctx->interrupt_counter <= 0 && __js_poll_interrupts(ctx)) \
+                goto exception;                                         \
+            if (!(b->native_state & JS_NATIVE_STATE_NONE)) {           \
+                native_enter_pos = pc - b->byte_code_buf + 1;           \
+                goto native_enter;                                      \
+            }                                                           \
+        }                                                               \
+    } while (0)
+#elif !defined(CONFIG_NATIVE)
+#define JS_POLL_INTERRUPTS_LOOP() do {                  \
+        if (unlikely(js_poll_interrupts(ctx)))          \
+            goto exception;                             \
+    } while (0)
+#endif
+
+#ifdef CONFIG_NATIVE
+    /* Servo (Q96) */
+    if (unlikely(flags & JS_CALL_FLAG_NATIVE)) {
+        JSNativeResume *nr = JS_VALUE_GET_PTR(func_obj);
+        /* the frame is the current one already */
+        sf = nr->sf;
+        p = JS_VALUE_GET_OBJ(sf->cur_func);
+        b = p->u.func.function_bytecode;
+        ctx = b->realm;
+        var_refs = p->u.func.var_refs;
+        local_buf = nr->local_buf;
+        arg_buf = sf->arg_buf;
+        var_buf = sf->var_buf;
+        stack_buf = var_buf + b->var_count;
+        sp = nr->sp;
+        pc = nr->pc;
+        func_obj = sf->cur_func;
+        if (nr->exception)
+            goto exception;
+        if (nr->left)
+            js_native_left(rt, b, pc);
+        if (nr->poll)
+            goto native_poll;
+        goto restart;
+    }
+#endif
     if (js_poll_interrupts(caller_ctx))
         return JS_EXCEPTION;
     if (unlikely(JS_VALUE_GET_TAG(func_obj) != JS_TAG_OBJECT)) {
@@ -19719,6 +20133,11 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             pc = sf->cur_pc;
             sf->prev_frame = rt->current_stack_frame;
             rt->current_stack_frame = sf;
+#ifdef CONFIG_NATIVE_PROFILE
+            /* Servo (Q96): these have no native code, the profile says what that costs */
+            if (unlikely(b->native_state == JS_NATIVE_STATE_UNKNOWN))
+                js_native_lookup(rt, b, TRUE);
+#endif
 #ifdef CONFIG_DEBUGGER
             /* Servo: debugger hook (Q46) */
             if (unlikely(rt->frame_enter_hook) && js_frame_enter_hook(ctx) < 0)
@@ -19805,6 +20224,84 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             goto exception;
     }
 #endif
+#if defined(CONFIG_NATIVE) && defined(CONFIG_NATIVE_PROFILE) && defined(CONFIG_NATIVE_ENV)
+    /* Servo (Q96): the profile that SIGUSR2 asked for, written here, on the runtime's thread */
+    if (unlikely(rt->prof_snapshots != __atomic_load_n(&js_native_env_snapshots, __ATOMIC_RELAXED)))
+        js_native_env_snapshot(rt);
+#endif
+#ifdef CONFIG_NATIVE
+    /* Servo (Q96) */
+    if (unlikely(!(b->native_state & JS_NATIVE_STATE_NONE))) {
+        const JSNativeEntry *ne;
+        native_enter_pos = 0;
+        /* also from the loop at 'pc' that the interpreter is running */
+    native_enter:
+        ne = js_native_lookup(rt, b, native_enter_pos != 0);
+        if (ne) {
+            JSNativeState st;
+            int r;
+            /* also to go on with the loop at 'pc' after a poll, which is no new entry (no 'ne') */
+        native_run:
+            st.sp = sp;
+            st.pc = pc + 1;
+            st.ret_val = JS_UNDEFINED;
+            st.arg_buf = arg_buf;
+            st.var_buf = var_buf;
+            st.stack_buf = stack_buf;
+            st.var_refs = var_refs;
+            st.sf = sf;
+            st.b = b;
+            st.caller_ctx = caller_ctx;
+            st.this_obj = this_obj;
+            st.new_target = new_target;
+            st.func_obj = sf->cur_func; /* not 'func_obj' in the frame of a generator */
+            st.argv = argv;
+            st.argc = argc;
+            st.enter_pos = native_enter_pos;
+            sf->js_mode |= JS_MODE_NATIVE;
+            r = js_native_func(b)(ctx, &st);
+#ifdef CONFIG_DEBUGGER
+            /* a frame that returns keeps the mark until it is freed: its unboxed
+               locals were not written back */
+            if (r != JS_NATIVE_RETURN)
+                sf->js_mode &= ~JS_MODE_NATIVE;
+#endif
+            if (r != JS_NATIVE_REFUSED) {
+#ifdef CONFIG_NATIVE_ENV
+                if (ne)
+                    js_native_ran(rt, b);
+#endif
+                sp = st.sp;
+                pc = st.pc;
+                if (r == JS_NATIVE_RETURN) {
+                    ret_val = st.ret_val;
+                    goto done;
+                }
+                if (r < 0)
+                    goto exception;
+                pc--; /* the opcode at which the interpreter goes on */
+                if (r == JS_NATIVE_RESUME) {
+                    js_native_left(rt, b, pc);
+                } else if (r == JS_NATIVE_POLL) {
+                    /* as JS_POLL_INTERRUPTS_LOOP() after the jump: the handler runs with
+                       the frame in the interpreter's hands, and may stop native code */
+                native_poll:
+                    if (__js_poll_interrupts(ctx))
+                        goto exception;
+                    if (js_native_runnable(rt, b)) {
+                        ne = NULL;
+                        native_enter_pos = pc - b->byte_code_buf + 1;
+                        goto native_run;
+                    }
+                }
+#ifdef CONFIG_NATIVE_ENV
+                else if (r == JS_NATIVE_HANDOVER)
+                    rt->native_handovers++;
+#endif
+            }
+        }
+    }
+#endif
 
  restart:
     for(;;) {
@@ -19812,6 +20309,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
         JSValue *call_argv;
 
         SWITCH(pc) {
+#endif /* !JS_INTERP_OPS_PASS */
         CASE(OP_push_i32):
             *sp++ = JS_NewInt32(ctx, get_u32(pc));
             pc += 4;
@@ -20806,19 +21304,16 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
 
         CASE(OP_goto):
             pc += (int32_t)get_u32(pc);
-            if (unlikely(js_poll_interrupts(ctx)))
-                goto exception;
+            JS_POLL_INTERRUPTS_LOOP();
             BREAK;
 #if SHORT_OPCODES
         CASE(OP_goto16):
             pc += (int16_t)get_u16(pc);
-            if (unlikely(js_poll_interrupts(ctx)))
-                goto exception;
+            JS_POLL_INTERRUPTS_LOOP();
             BREAK;
         CASE(OP_goto8):
             pc += (int8_t)pc[0];
-            if (unlikely(js_poll_interrupts(ctx)))
-                goto exception;
+            JS_POLL_INTERRUPTS_LOOP();
             BREAK;
 #endif
         CASE(OP_if_true):
@@ -22679,6 +23174,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             JS_ThrowInternalError(ctx, "invalid opcode: pc=%u opcode=0x%02x",
                                   (int)(pc - b->byte_code_buf - 1), opcode);
             goto exception;
+#ifndef JS_INTERP_OPS_PASS
         }
     }
  exception:
@@ -22760,6 +23256,125 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
 #ifdef OPCODE_ASM_LABEL
 #pragma GCC diagnostic pop
 #endif
+
+#ifdef CONFIG_NATIVE
+/* Servo (Q96): a call from native code. A bytecode function that has native code gets
+   its frame here, as JS_CallInternal() makes it, and runs; if its native code leaves
+   it, JS_CallInternal() goes on with the frame. Anything else is JS_CallInternal()'s. */
+static JSValue js_native_call(JSContext *caller_ctx, JSValueConst func_obj,
+                              JSValueConst this_obj, JSValueConst new_target,
+                              int argc, JSValue *argv)
+{
+    JSRuntime *rt = caller_ctx->rt;
+    JSObject *p;
+    JSFunctionBytecode *b;
+    JSStackFrame sf_s, *sf = &sf_s;
+    JSValue *local_buf, *stack_buf, *pval;
+    JSNativeState st;
+    JSNativeResume nr;
+    JSContext *ctx;
+    size_t alloca_size;
+    int i, r;
+
+    if (unlikely(JS_VALUE_GET_TAG(func_obj) != JS_TAG_OBJECT))
+        goto generic;
+    p = JS_VALUE_GET_OBJ(func_obj);
+    if (unlikely(p->class_id != JS_CLASS_BYTECODE_FUNCTION))
+        goto generic;
+    b = p->u.func.function_bytecode;
+    if (unlikely(!(b->native_state & JS_NATIVE_STATE_ATTACHED) || argc < b->arg_count ||
+                 !rt->native_enabled || b->has_breakpoints || js_debugger_active(rt)))
+        goto generic;
+#ifdef CONFIG_NATIVE_VERIFY
+    if (rt->native_loop_only)
+        goto generic;
+#endif
+    /* the poll of the call, where it does not call the handler: JS_CallInternal() makes the
+       poll that does before it looks for native code, which sees what the handler did */
+    if (unlikely(--caller_ctx->interrupt_counter <= 0)) {
+        caller_ctx->interrupt_counter++;
+        goto generic;
+    }
+    alloca_size = sizeof(JSValue) * (b->var_count + b->stack_size) +
+        sizeof(JSVarRef *) * b->var_ref_count;
+    if (js_check_stack_overflow(rt, alloca_size))
+        return JS_ThrowStackOverflow(caller_ctx);
+    sf->js_mode = b->js_mode | JS_MODE_NATIVE;
+    sf->arg_count = argc;
+    sf->cur_func = (JSValue)func_obj;
+#ifdef CONFIG_DEBUGGER
+    sf->this_obj = this_obj;
+#endif
+    local_buf = alloca(alloca_size);
+    sf->var_buf = local_buf;
+    sf->arg_buf = argv;
+    for(i = 0; i < b->var_count; i++)
+        local_buf[i] = JS_UNDEFINED;
+    stack_buf = local_buf + b->var_count;
+    sf->var_refs = (JSVarRef **)(stack_buf + b->stack_size);
+    for(i = 0; i < b->var_ref_count; i++)
+        sf->var_refs[i] = NULL;
+    sf->cur_pc = b->byte_code_buf;
+    sf->prev_frame = rt->current_stack_frame;
+    rt->current_stack_frame = sf;
+    ctx = b->realm;
+    st.sp = stack_buf;
+    st.pc = b->byte_code_buf + 1;
+    st.ret_val = JS_UNDEFINED;
+    st.arg_buf = argv;
+    st.var_buf = local_buf;
+    st.stack_buf = stack_buf;
+    st.var_refs = p->u.func.var_refs;
+    st.sf = sf;
+    st.b = b;
+    st.caller_ctx = caller_ctx;
+    st.this_obj = this_obj;
+    st.new_target = new_target;
+    st.func_obj = func_obj;
+    st.argv = argv;
+    st.argc = argc;
+    st.enter_pos = 0;
+    rt->native_stats[1]++;
+    if (unlikely(++b->native_enters == 0))
+        b->native_lefts = 0;
+    r = js_native_func(b)(ctx, &st);
+#ifdef CONFIG_NATIVE_ENV
+    if (r != JS_NATIVE_REFUSED)
+        js_native_ran(rt, b);
+#endif
+    if (likely(r == JS_NATIVE_RETURN)) {
+#ifdef CONFIG_DEBUGGER
+        /* as done: in JS_CallInternal(), for a debugger that became active meanwhile */
+        if (unlikely(rt->frame_exit_hook)) {
+            sf->cur_pc = st.pc;
+            st.ret_val = js_frame_exit_hook(ctx, b, st.ret_val, st.sp, stack_buf);
+        }
+#endif
+        if (unlikely(b->var_ref_count != 0))
+            close_var_refs(rt, b, sf);
+        for(pval = local_buf; pval < st.sp; pval++)
+            JS_FreeValue(ctx, *pval);
+        rt->current_stack_frame = sf->prev_frame;
+        return st.ret_val;
+    }
+    sf->js_mode &= ~JS_MODE_NATIVE;
+    nr.sf = sf;
+    nr.local_buf = local_buf;
+    nr.sp = st.sp;
+    nr.exception = r < 0;
+    nr.left = r == JS_NATIVE_RESUME;
+    nr.poll = r == JS_NATIVE_POLL;
+#ifdef CONFIG_NATIVE_ENV
+    if (r == JS_NATIVE_HANDOVER)
+        rt->native_handovers++;
+#endif
+    nr.pc = nr.exception ? st.pc : st.pc - 1;
+    return JS_CallInternal(caller_ctx, JS_MKPTR(JS_TAG_INT, &nr), this_obj, new_target,
+                           argc, argv, JS_CALL_FLAG_NATIVE);
+ generic:
+    return JS_CallInternal(caller_ctx, func_obj, this_obj, new_target, argc, argv, 0);
+}
+#endif /* CONFIG_NATIVE */
 
 JSValue JS_Call(JSContext *ctx, JSValueConst func_obj, JSValueConst this_obj,
                 int argc, JSValueConst *argv)
@@ -67650,6 +68265,9 @@ int JS_SetGlobalObjectClass(JSContext *ctx, JSClassID class_id)
     p->class_id = class_id;
     p->is_exotic = rt->class_array[class_id].exotic != NULL;
     p->u.global_object.opaque = NULL;
+#ifdef CONFIG_NATIVE
+    js_native_all_changed(rt); /* Servo (Q96) */
+#endif
     return 0;
 }
 
@@ -68293,6 +68911,11 @@ static JSValue *js_frame_variable(JSStackFrame *sf, JSVariableKind kind, int idx
 
     if (!b || idx < 0)
         return NULL;
+#ifdef CONFIG_NATIVE
+    /* Servo: not available while native code runs the frame (Q96) */
+    if ((sf->js_mode & JS_MODE_NATIVE) && kind != JS_VARIABLE_CLOSURE)
+        return NULL;
+#endif
     switch(kind) {
     case JS_VARIABLE_ARG:
         return idx < b->arg_count ? &sf->arg_buf[idx] : NULL;
@@ -69046,3 +69669,9 @@ void JS_MarkContextRef(JSRuntime *rt, JSContext *ctx, JS_MarkFunc *mark_func)
 {
     mark_func(rt, &ctx->header);
 }
+
+#ifdef CONFIG_NATIVE
+#include "quickjs-native.h"
+#endif
+
+#endif /* !JS_INTERP_OPS_PASS */
