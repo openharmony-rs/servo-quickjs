@@ -37,6 +37,9 @@ pub(crate) unsafe fn JS_NewContext(
     }
     super::verify::install(rt);
     CompileSwitches::initial().apply(rt);
+    if initial_native_code() {
+        q::JS_SetNativeCode(rt, 1);
+    }
     q::JS_SetContextFinalizer(rt, Some(super::context_finalized));
     q::JS_SetScriptHostDataFinalizer(rt, Some(super::stencil::release_delazifications));
     let base_ctx = q::JS_NewContext(rt);
@@ -261,6 +264,28 @@ pub(crate) unsafe fn native_kernels(cx: *mut root::JSContext) -> bool {
 
 pub(crate) unsafe fn native_kernel_runs(cx: *mut root::JSContext) -> u64 {
     q::JS_GetNativeKernelRuns(Cx::from_raw(cx).rt)
+}
+
+pub(crate) unsafe fn set_native_code(cx: *mut root::JSContext, enabled: bool) {
+    q::JS_SetNativeCode(Cx::from_raw(cx).rt, enabled as c_int);
+}
+
+pub(crate) unsafe fn native_code(cx: *mut root::JSContext) -> bool {
+    q::JS_GetNativeCode(Cx::from_raw(cx).rt) != 0
+}
+
+pub(crate) unsafe fn native_code_stats(cx: *mut root::JSContext) -> [u64; 4] {
+    let mut stats = [0u64; 4];
+    q::JS_GetNativeCodeStats(Cx::from_raw(cx).rt, stats.as_mut_ptr());
+    stats
+}
+
+/// Whether a new runtime of the shim starts with native code (patch Q96) on: off, except that
+/// `QJS_NATIVE=1` turns it on, read once per process. The engine reads no variable for it in a
+/// build for use.
+fn initial_native_code() -> bool {
+    static NATIVE_CODE: OnceLock<bool> = OnceLock::new();
+    *NATIVE_CODE.get_or_init(|| std::env::var_os("QJS_NATIVE").is_some_and(|v| v == "1"))
 }
 
 /// The compiler's switches of a runtime, which a compilation in a runtime of its own copies from
