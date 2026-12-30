@@ -229,6 +229,24 @@ unsafe extern "C" {
     pub fn JS_GetNativeKernelRuns(rt: *mut JSRuntime) -> u64;
 }
 unsafe extern "C" {
+    pub fn JS_SetNativeCode(rt: *mut JSRuntime, enable: ::std::os::raw::c_int);
+}
+unsafe extern "C" {
+    pub fn JS_GetNativeCode(rt: *mut JSRuntime) -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
+    pub fn JS_GetNativeCodeStats(rt: *mut JSRuntime, stats: *mut u64);
+}
+unsafe extern "C" {
+    pub fn JS_SetNativeProfile(rt: *mut JSRuntime, enable: ::std::os::raw::c_int);
+}
+unsafe extern "C" {
+    pub fn JS_DumpNativeProfile(
+        ctx: *mut JSContext,
+        filename: *const ::std::os::raw::c_char,
+    ) -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
     pub fn JS_SetMaxStackSize(rt: *mut JSRuntime, stack_size: usize);
 }
 unsafe extern "C" {

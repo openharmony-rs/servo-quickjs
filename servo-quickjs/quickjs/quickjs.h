@@ -436,6 +436,33 @@ JS_BOOL JS_GetNativeKernels(JSRuntime *rt);
 /* Servo: how many times a native kernel ran instead of the bytecode, for a
    release test that the kernel still applies (patch Q86) */
 uint64_t JS_GetNativeKernelRuns(JSRuntime *rt);
+/* Servo: native code for bytecode functions (off by default, patch Q96), in
+   builds with CONFIG_NATIVE that include generated code (CONFIG_NATIVE_INCLUDE).
+   A function looks for its native code once, at its first call (a generator or
+   an async function: at a loop; not while it has breakpoints), and is matched
+   by the bytecode it was compiled to: one whose bytecode is that of an entry of
+   the build's table then runs it while the switch is on; anything else, and
+   whatever the native code does not expect, runs in the interpreter. One that
+   looks while the switch is off does not find it, and one whose calls call
+   inlining replaced matches only code profiled with that setting of call
+   inlining. The switch allocates nothing: a runtime allocates the property
+   caches of an entry's code when a function first gets it. The counters are:
+   functions that found native code, calls and loops handed to it, returns to
+   the interpreter on an assumption that did not hold, functions that no longer
+   run their native code for returning too often. Without CONFIG_NATIVE the
+   switch stays off and the counters are 0. */
+void JS_SetNativeCode(JSRuntime *rt, JS_BOOL enable);
+JS_BOOL JS_GetNativeCode(JSRuntime *rt);
+void JS_GetNativeCodeStats(JSRuntime *rt, uint64_t stats[4]);
+/* Servo: in builds with CONFIG_NATIVE_PROFILE, record per instruction of
+   bytecode functions what ran and on which kinds of values, and write it as
+   JSON for tools/qjs-native. A function that first looks for its native code
+   (JS_SetNativeCode) while profiling is on is recorded until the write, which
+   ends the profile: the functions it recorded then look for their code again.
+   The write returns -1, and keeps the profile, if the file cannot be written.
+   Otherwise they do nothing and return -1 (patch Q96) */
+void JS_SetNativeProfile(JSRuntime *rt, JS_BOOL enable);
+int JS_DumpNativeProfile(JSContext *ctx, const char *filename);
 /* use 0 to disable maximum stack size check */
 void JS_SetMaxStackSize(JSRuntime *rt, size_t stack_size);
 /* should be called when changing thread to update the stack top value
@@ -1378,7 +1405,8 @@ void JS_SetNativeCallHook(JSRuntime *rt, JSNativeCallHook *hook, void *opaque);
    script: the value of an uninitialized lexical variable is JS_UNINITIALIZED. The
    getters and setters return -1 for a variable that doesn't exist, and for a
    closure variable bound to a global that is no variable (such as an accessor
-   property), which code reads through the global object. */
+   property), which code reads through the global object. They also return -1 for
+   the arguments and local variables of a frame that native code runs (Q96). */
 typedef struct JSStackFrame JSStackFrame;
 typedef enum JSVariableKind {
     JS_VARIABLE_ARG,
