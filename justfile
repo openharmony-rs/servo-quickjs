@@ -108,6 +108,13 @@ test-native *args:
     CARGO_TARGET_DIR={{target}} cargo build --release -p qjs-native
     python3 tools/qjs-native/check.py --translator {{target}}/release/qjs-native --out {{target}}/native --cc {{clang}} "$@"
 
+# Fuzz the native tier (Q96) with random programs against the interpreter, for `seconds` (0: until `--seeds FROM-TO`
+# run out), e.g. `--sanitize --debugger`, `--call-inlining mixed`, `--seeds 1000-`, `--jobs 6` (tools/qjs-native/fuzz.py).
+[positional-arguments]
+fuzz-native seconds *args:
+    CARGO_TARGET_DIR={{target}} cargo build --release -p qjs-native
+    python3 tools/qjs-native/fuzz.py --translator {{target}}/release/qjs-native --out {{target}}/native-fuzz --cc {{clang}} --seconds "$@"
+
 # Fail if the QuickJS bindings are out of date.
 check-bindings: gen-bindings
     git diff --exit-code servo-quickjs/src/bindings.rs

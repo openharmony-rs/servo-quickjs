@@ -19,18 +19,26 @@ runs. See HACKING.md, "Native code".
 import argparse
 import concurrent.futures
 import functools
+import io
 import json
 import os
 import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SANITIZE = ["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-fno-omit-frame-pointer"]
+TIER = ["-DCONFIG_NATIVE", "-DCONFIG_NATIVE_ENV"]
+INLINING = ["-DCONFIG_CALL_INLINING_BY_DEFAULT"]
+# a run with native code, with the counters and the traces that run() reads
+NATIVE_ENV = {"QJS_NATIVE": "1", "QJS_NATIVE_STATS": "1", "QJS_NATIVE_TRACE": "attached"}
+# what every run has unless its own variables say otherwise: leaks checked, the native kernels (Q86) off
+RUN_ENV = {"ASAN_OPTIONS": "detect_leaks=1", "QJS_NATIVE_KERNELS": "0"}
 # The entry modes: as built; never dropped; and with the verifier, every loop offered at once or entered
 # at loops only.
 MODES = {
@@ -163,30 +171,81 @@ def build(cc, engine, out, defines, extra, log):
     return out
 
 
-def run(binary, program, extra_args, env, timeout):
+def translate(translator, engine, dirs, gen, opts, log):
+    """Native code for the profiles of the directories, into gen, with the translator's options and
+    its command and report in log; what is wrong with it, or None. Raises if the translator fails."""
+    cmd = [str(translator), *map(str, dirs), "-o", str(gen), "--report", "--engine", f"{engine_id(engine):016x}",
+           *opts]
+    with open(log, "w") as f:
+        f.write(shlex.join(cmd) + "\n")
+        f.flush()
+        if subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, check=False).returncode != 0:
+            raise RuntimeError(f"the translator failed, see {log}")
+    m = UNMATCHED.search(log.read_text())
+    if not m or int(m.group(1)):
+        return f"the translator's fingerprint or SHA-256 of functions differs from the engine's, see {log}"
+    return None
+
+
+def bounded_run(cmd, cwd, env, timeout, limit):
+    """(exit status, stdout, stderr) of a command, decoded as UTF-8 with their line ends, but with "too
+    much output" as the status and nothing read if it writes more than limit bytes to either."""
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        status = subprocess.run(cmd, cwd=cwd, env=env, stdout=out, stderr=err, timeout=timeout,
+                                check=False).returncode
+        if max(os.fstat(f.fileno()).st_size for f in (out, err)) > limit:
+            return "too much output", "", ""
+        texts = []
+        for f in (out, err):
+            f.seek(0)
+            with io.TextIOWrapper(f, encoding="utf-8", errors="replace", newline="") as t:
+                texts.append(t.read())
+        return status, *texts
+
+
+def program_output(stderr):
+    """stderr without the lines of the counters and traces, and the others with their line ends."""
+    *lines, last = stderr.split("\n")
+    return "".join(f"{line}\n" for line in lines
+                   if not any(p.fullmatch(line) for p in (STATS, ATTACHED, RAN, KERNEL_RUNS))) + last
+
+
+def run_env(env):
+    """The environment of a run: the caller's without the variables of the tier and of call inlining, which
+    only env sets, and with leaks checked and the native kernels off unless env says otherwise."""
+    e = {k: v for k, v in os.environ.items()
+         if not k.startswith("QJS_NATIVE") and k not in ("QJS_CALL_INLINING", "DEBUGINFOD_URLS")}
+    return {**e, **RUN_ENV, **env}
+
+
+def run(binary, program, extra_args, env, timeout, limit=None):
     """(exit status, result, stderr without the counters and traces, counters, functions that found
-    native code, (fingerprint, file) of those whose native code ran, kernel runs) of one run."""
-    e = {**os.environ, "ASAN_OPTIONS": "detect_leaks=1", "QJS_NATIVE_KERNELS": "0", **env}
-    e.pop("DEBUGINFOD_URLS", None)
+    native code, (fingerprint, file) of those whose native code ran, kernel runs) of one run; with
+    limit, of bounded_run()."""
+    e = run_env(env)
+    cmd = [str(binary), *extra_args, *program["args"]]
     try:
-        proc = subprocess.run([str(binary), *extra_args, *program["args"]], cwd=program["cwd"], env=e,
-                              capture_output=True, text=True, errors="replace", timeout=timeout, check=False)
+        if limit is None:
+            proc = subprocess.run(cmd, cwd=program["cwd"], env=e, capture_output=True, timeout=timeout, check=False)
+            status = proc.returncode
+            stdout, stderr = (b.decode(errors="replace") for b in (proc.stdout, proc.stderr))
+        else:
+            status, stdout, stderr = bounded_run(cmd, program["cwd"], e, timeout, limit)
     except subprocess.TimeoutExpired:
-        return {"status": "timeout", "result": None, "stderr": "", "stats": None, "attached": set(), "ran": set(),
+        status = "timeout"
+    if status in ("timeout", "too much output"):
+        return {"status": status, "result": None, "stderr": "", "stats": None, "attached": set(), "ran": set(),
                 "kernel_runs": None}
     result = None
-    for line in reversed(proc.stdout.splitlines()):
+    for line in reversed(stdout.splitlines()):
         if line.startswith("{"):
             result = json.loads(line).get("result")
             break
-    stats = [tuple(map(int, m)) for m in STATS.findall(proc.stderr)]
-    kernel_runs = [int(m) for m in KERNEL_RUNS.findall(proc.stderr)]
-    stderr = "\n".join(line for line in proc.stderr.splitlines()
-                       if not STATS.match(line) and not ATTACHED.match(line) and not line.startswith("native ran: ")
-                       and not KERNEL_RUNS.match(line))
-    return {"status": proc.returncode, "result": result, "stderr": stderr,
+    stats = [tuple(map(int, m)) for m in STATS.findall(stderr)]
+    kernel_runs = [int(m) for m in KERNEL_RUNS.findall(stderr)]
+    return {"status": status, "result": result, "stderr": program_output(stderr),
             "stats": [sum(column) for column in zip(*stats)] if stats else None,
-            "attached": set(ATTACHED.findall(proc.stderr)), "ran": set(RAN.findall(proc.stderr)),
+            "attached": set(ATTACHED.findall(stderr)), "ran": set(RAN.findall(stderr)),
             "kernel_runs": sum(kernel_runs) if kernel_runs else None}
 
 
@@ -302,14 +361,13 @@ def main():
         return 2
     sanitize = (SANITIZE if args.sanitize else []) + args.cflag
     debugger = ["-DCONFIG_DEBUGGER"] if args.debugger else []
-    inline = {k: ["-DCONFIG_CALL_INLINING_BY_DEFAULT"] if v else [] for k, v in inlining.items()}
-    tier = ["-DCONFIG_NATIVE", "-DCONFIG_NATIVE_ENV"]
+    inline = {k: INLINING if v else [] for k, v in inlining.items()}
     # the profiling builds: the leg's, and those of --cross
     prof_builds = {"": (debugger, inline["profile"])}
     if "debugger" in cross:
         prof_builds["debugger"] = ([] if args.debugger else ["-DCONFIG_DEBUGGER"], inline["profile"])
     if "call-inlining" in cross:
-        prof_builds["call-inlining"] = (debugger, [] if inlining["profile"] else ["-DCONFIG_CALL_INLINING_BY_DEFAULT"])
+        prof_builds["call-inlining"] = (debugger, [] if inlining["profile"] else INLINING)
     modes = [m for m in args.modes.split(",") if m and not (args.no_verify and m.startswith("loops"))]
     # native code runs, and is found, when the profiles were recorded as the runs go
     matching = inlining["profile"] == inlining["run"]
@@ -317,7 +375,7 @@ def main():
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         builds = [("runner-ref", debugger + inline["run"])]
-        builds += [(f"runner-prof{'-' + k if k else ''}", d + tier + ["-DCONFIG_NATIVE_PROFILE"] + i)
+        builds += [(f"runner-prof{'-' + k if k else ''}", d + TIER + ["-DCONFIG_NATIVE_PROFILE"] + i)
                    for k, (d, i) in prof_builds.items()]
         built = list(pool.map(lambda a: build(args.cc, engine, out / a[0], a[1], sanitize, out / f"{a[0]}.log"),
                               builds))
@@ -371,30 +429,22 @@ def main():
             mixed = [prof_dirs["debugger" if i % 2 else ""][i] for i in range(len(progs))]
             variants["mixed"] = (mixed, [], modes[:1])
 
-        def translate(variant):
+        def make(variant):
             dirs, opts, _ = variants[variant]
             gen = out / f"gen-{variant}.c"
-            cmd = [str(args.translator), *map(str, dirs), "-o", str(gen), "--report",
-                   "--engine", f"{engine_id(engine):016x}", *opts]
-            log = out / f"translate-{variant}.log"
-            with open(log, "w") as f:
-                if subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, check=False).returncode != 0:
-                    raise RuntimeError(f"the translator failed, see {log}")
-            m = UNMATCHED.search(log.read_text())
-            if not m or int(m.group(1)):
-                failures.append(f"[{variant}] the translator's fingerprint or SHA-256 of functions differs from "
-                                f"the engine's, see {log}")
-            defines = (tier + debugger + ([] if args.no_verify else ["-DCONFIG_NATIVE_VERIFY"])
+            failure = translate(args.translator, engine, dirs, gen, opts, out / f"translate-{variant}.log")
+            if failure:
+                failures.append(f"[{variant}] {failure}")
+            defines = (TIER + debugger + ([] if args.no_verify else ["-DCONFIG_NATIVE_VERIFY"])
                        + [f'-DCONFIG_NATIVE_INCLUDE="{gen}"'] + inline["run"])
             return build(args.cc, engine, out / f"runner-{variant}", defines, sanitize, out / f"runner-{variant}.log")
-        binaries = dict(zip(variants, pool.map(translate, variants)))
+        binaries = dict(zip(variants, pool.map(make, variants)))
 
         cells = [(v, m, p) for v in variants for m in variants[v][2] for p in progs]
 
         def check(cell):
             variant, mode, p = cell
-            env = {"QJS_NATIVE": "1", "QJS_NATIVE_STATS": "1", "QJS_NATIVE_TRACE": "attached", **MODES[mode]}
-            return run(binaries[variant], p, p["run_args"], env, args.timeout)
+            return run(binaries[variant], p, p["run_args"], {**NATIVE_ENV, **MODES[mode]}, args.timeout)
         results = list(pool.map(check, cells))
 
         # a program with a function that a native kernel takes, again with the kernels on, and both ways
