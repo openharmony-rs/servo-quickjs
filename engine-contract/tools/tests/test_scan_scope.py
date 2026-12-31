@@ -182,6 +182,25 @@ class ScannerTest(unittest.TestCase):
                 found = self.scan({"components/crate/lib.rs": source})
                 self.assertIn(expected, found, found)
 
+    def test_resolved_path_keeps_the_module_of_an_imported_item(self):
+        """Same-named `jsapi` and `glue` entries are told apart by the module path."""
+        forms = {
+            "item_alias": (
+                "use js::rust::wrappers2::{NewProxyObject as proxy};\nfn f() { proxy(); }\n",
+                "js::rust::wrappers2::NewProxyObject",
+            ),
+            "module_alias": (
+                "use js::glue as g;\nfn f() { g::NewProxyObject(); }\n",
+                "js::glue::NewProxyObject",
+            ),
+        }
+        for label, (source, expected) in forms.items():
+            with self.subTest(label):
+                found = self.scan(
+                    {"components/crate/lib.rs": source}, manifest_names=("NewProxyObject",)
+                )
+                self.assertEqual(found["NewProxyObject"]["provenance"][0]["resolved"], expected)
+
     def test_glob_import_does_not_count_unrelated_names(self):
         """A glob import must not turn every identically named Rust function into a JS call."""
         found = self.scan(

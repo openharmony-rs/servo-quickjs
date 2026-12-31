@@ -1,0 +1,23 @@
+name: Servo usage
+
+# Rescans servo-ohos ohos-main. Not a pull request check: the branch moves with Servo, so a Servo
+# change would fail unrelated pull requests. They check the checked-in usage file instead
+# (`contract-api` in ci.yml); this run finds when that file or the todo allowlist falls behind.
+on:
+  schedule:
+    - cron: "37 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  servo-usage:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: servo-ohos ohos-main uses no todo mozjs entry outside the allowlist
+        run: engine-contract/tools/run.sh check-servo-mozjs-api-usage
+        env:
+          SERVO_DIR: https://github.com/openharmony-rs/servo-ohos.git
+          SERVO_REF: ohos-main

@@ -15,6 +15,13 @@ Usage:
       --usage servo-mozjs-api-usage.toml \
       --mozjs-root DIR --mozjs-sys-root DIR
   scope_manifest.py ... --check
+  scope_manifest.py --inventory mozjs-api-snapshot.toml --usage servo-mozjs-api-usage.toml \
+      --check-todo
+
+`--check` and `--check-todo` also fail when Servo uses a `todo` entry (a panicking stub) that
+`servo-mozjs-todo-allowlist.toml` does not list, or when that list has an entry Servo no longer
+uses or the shim implements now. `--check` applies this to a fresh scan of Servo, `--check-todo`
+to the checked-in usage file, without a Servo checkout.
 
 The scanner is intentionally conservative. A direct call must resolve through a `js::` or
 `mozjs::` import in Servo production code; indirect calls are followed through the Rust call
@@ -24,6 +31,11 @@ Calls that reach mozjs through wrapper methods, generic `TypedArray` helpers, ge
 or callback registrations are not visible to that scan. They are reviewed by hand and recorded
 in `servo-mozjs-api-usage-reviewed.toml`; the generated usage merges that list so a reviewed use cannot silently
 drop out of coverage.
+
+Entries are keyed like the snapshot, by name, arity and bindgen source, because one name may
+exist in both `jsapi` and `glue` with different status. A use of such a name resolves through
+its module path (`js::jsapi`, `js::glue`, or the module a `wrappers2` item's `wrap!` forwards
+to); a use that does not say which one fails the scan.
 """
 
 import argparse
@@ -49,6 +61,57 @@ WRAPPER_ACCESSORS = {"len", "at"}
 REVIEWED_USAGE = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "servo-mozjs-api-usage-reviewed.toml"
 )
+TODO_ALLOWLIST = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "servo-mozjs-todo-allowlist.toml"
+)
+BINDGEN_SOURCES = {"jsapi": "jsapi", "glue": "gluebindings"}
+WRAPPER_MODULES = {"wrappers", "wrappers2"}
+WRAP = re.compile(r"\bwrap!\(\s*(\w+)\s*:\s*pub\s+fn\s+(\w+)\s*\(")
+
+
+def entry_key(entry):
+    return (entry["name"], entry["arity"], entry["source"])
+
+
+def describe(key):
+    name, arity, source = key
+    return f"{name}({arity}) [{source}]"
+
+
+def wrapper_targets(roots):
+    """Map each `wrap!`-generated wrapper name to the modules it forwards to."""
+    targets = collections.defaultdict(set)
+    for root in roots:
+        for path in glob.glob(root + "/**/*.rs", recursive=True):
+            with open(path, encoding="utf-8", errors="ignore") as source:
+                for match in WRAP.finditer(source.read()):
+                    targets[match.group(2)].add(match.group(1))
+    return targets
+
+
+def source_hint(prefix, name, wrapped=None):
+    """Return the bindgen source a call path `prefix::name` selects, or None if it does not say."""
+    for segment in prefix:
+        if segment in BINDGEN_SOURCES:
+            return BINDGEN_SOURCES[segment]
+    if wrapped and WRAPPER_MODULES & set(prefix):
+        modules = wrapped.get(name, set())
+        if len(modules) == 1:
+            return BINDGEN_SOURCES.get(next(iter(modules)))
+    return None
+
+
+def resolve(by_name, name, source=None):
+    """Return the inventory key a use of `name` selects, or None when that is ambiguous."""
+    candidates = by_name.get(name, [])
+    if len(candidates) > 1 and source is not None:
+        candidates = [entry for entry in candidates if entry["source"] == source]
+    return entry_key(candidates[0]) if len(candidates) == 1 else None
+
+
+def ambiguous_use(by_name, name, where):
+    overloads = ", ".join(describe(entry_key(entry)) for entry in by_name.get(name, []))
+    return f"{name} at {where} could be any of {overloads}"
 
 
 def block_end(text, start):
@@ -64,19 +127,26 @@ def block_end(text, start):
 
 
 def load_reviewed_usage(path=REVIEWED_USAGE):
+    """Return the reviewed uses; `source` (and `arity`) select one of several same-named entries."""
     with open(path, "rb") as handle:
         document = tomllib.load(handle)
-    reviewed = {}
+    reviewed = []
     for entry in document.get("entry", []):
         name = entry["name"]
-        if name in reviewed:
-            raise SystemExit(f"{path}: duplicate reviewed usage {name!r}")
         if entry.get("mode") not in ("direct", "indirect"):
             raise SystemExit(f"{path}: reviewed usage {name!r} has an invalid mode")
         evidence = entry.get("evidence")
         if not evidence:
             raise SystemExit(f"{path}: reviewed usage {name!r} has no evidence")
-        reviewed[name] = {"mode": entry["mode"], "evidence": f"reviewed: {evidence}"}
+        reviewed.append(
+            {
+                "name": name,
+                "source": entry.get("source"),
+                "arity": entry.get("arity"),
+                "mode": entry["mode"],
+                "evidence": f"reviewed: {evidence}",
+            }
+        )
     return reviewed
 
 
@@ -89,9 +159,8 @@ def load_manifest(path):
     return by_name
 
 
-def status_of(entries):
-    statuses = {entry["status"] for entry in entries}
-    return "implemented" if "implemented" in statuses else sorted(statuses)[0]
+def statuses_by_key(by_name):
+    return {entry_key(entry): entry["status"] for entries in by_name.values() for entry in entries}
 
 
 def call_path_before(text, position):
@@ -162,8 +231,11 @@ def impl_ranges(text):
     return ranges
 
 
-def scan_mozjs(roots, all_entries, strip):
+def scan_mozjs(roots, all_entries, strip, wrapped=None):
     """Return the call graph of the mozjs shim and the manifest entries each item reaches.
+
+    The entries are `(name, source)` pairs, where `source` is the bindgen source the call path
+    selects (see `source_hint`), or None when the path does not name one.
 
     Nodes stay keyed by function name, because many entries are reached through a wrapper that
     shares the name of a sibling helper (`Runtime::new` -> `create`). Receiver types are not
@@ -205,29 +277,30 @@ def scan_mozjs(roots, all_entries, strip):
         for call in CALL.finditer(body):
             position = call.start(1)
             target = call.group(1)
-            if is_quickjs_ffi(call_path_before(body, position)):
+            prefix = call_path_before(body, position)
+            if is_quickjs_ffi(prefix):
                 continue
             if position > 0 and body[position - 1] == ".":
                 receiver = body[max(0, position - 24) : position]
                 if re.search(r"\bself\s*$", receiver):
-                    found.add(target)
+                    found.add((target, None))
                 elif (
                     target in IMPLICIT_DISPATCH
                     or target in WRAPPER_ACCESSORS
                     or len(method_owners.get(target, ())) == 1
                 ):
-                    found.add(target)
+                    found.add((target, None))
                 continue
-            found.add(target)
+            found.add((target, source_hint(prefix, target, wrapped)))
         for argument in FUNCTION_ARGUMENT.finditer(body):
             # A function used as a value, e.g. `convert_from_int32::<i32>(cx, v, ToInt32Slow)`.
             # Requiring an argument position keeps struct fields (`append: [...]`) out, and
             # restricting it to free functions keeps struct literals (`append,`) out as well.
             target = argument.group(1)
             if target in free_functions or len(method_owners.get(target, ())) == 1:
-                found.add(target)
-        calls[name] |= found
-        entry_deps[name] |= found & all_entries
+                found.add((target, None))
+        calls[name] |= {target for target, _source in found}
+        entry_deps[name] |= {item for item in found if item[0] in all_entries}
     return calls, entry_deps
 
 
@@ -312,24 +385,38 @@ def direct_scan(servo_dir, manifest_path):
             stdout=subprocess.DEVNULL,
         )
         with open(output, encoding="utf-8") as handle:
-            rows = list(csv.DictReader(handle, delimiter="\t"))
+            return list(csv.DictReader(handle, delimiter="\t"))
     finally:
         os.unlink(output)
-    direct = collections.defaultdict(list)
-    for row in rows:
-        direct[row["api"]].append(f"{row['path']}:{row['line']}")
-    return direct
 
 
-def merge_reviewed_usage(direct, reached, reviewed, all_entries):
-    unknown = sorted(set(reviewed) - all_entries)
-    if unknown:
-        raise SystemExit(f"reviewed usage not in the mozjs API inventory: {', '.join(unknown)}")
-    for name, entry in reviewed.items():
+def merge_reviewed_usage(direct, reached, reviewed, by_name):
+    """Add the reviewed uses to `direct`/`reached` and return them by inventory key."""
+    merged = {}
+    for entry in reviewed:
+        name = entry["name"]
+        if name not in by_name:
+            raise SystemExit(f"reviewed usage not in the mozjs API inventory: {name}")
+        candidates = [
+            candidate
+            for candidate in by_name[name]
+            if entry["source"] in (None, candidate["source"])
+            and entry["arity"] in (None, candidate["arity"])
+        ]
+        if len(candidates) != 1:
+            raise SystemExit(
+                f"reviewed usage {name!r} matches {len(candidates)} inventory entries; "
+                f"give it the `source` and `arity` of the one Servo uses"
+            )
+        key = entry_key(candidates[0])
+        if key in merged:
+            raise SystemExit(f"duplicate reviewed usage {describe(key)}")
+        merged[key] = {"mode": entry["mode"], "evidence": entry["evidence"]}
         if entry["mode"] == "direct":
-            direct.setdefault(name, []).append(entry["evidence"])
+            direct.setdefault(key, []).append(entry["evidence"])
         else:
-            reached[name].add(entry["evidence"])
+            reached[key].add(entry["evidence"])
+    return merged
 
 
 def summarize(servo_dir, manifest_path, mozjs_root, mozjs_sys_root, reviewed_path=REVIEWED_USAGE):
@@ -338,12 +425,22 @@ def summarize(servo_dir, manifest_path, mozjs_root, mozjs_sys_root, reviewed_pat
 
     by_name = load_manifest(manifest_path)
     all_entries = set(by_name)
+    wrapped = wrapper_targets([mozjs_root, mozjs_sys_root])
     calls, entry_deps = scan_mozjs(
-        [mozjs_root, mozjs_sys_root], all_entries, scan_scope.strip_comments_and_strings
+        [mozjs_root, mozjs_sys_root], all_entries, scan_scope.strip_comments_and_strings, wrapped
     )
     mozjs_functions = set(calls) | set(entry_deps)
     roots = collect_wrapper_roots(servo_dir, scan_scope, mozjs_functions, all_entries)
-    direct = direct_scan(servo_dir, manifest_path)
+    ambiguous = []
+    direct = collections.defaultdict(list)
+    for row in direct_scan(servo_dir, manifest_path):
+        where = f"{row['path']}:{row['line']}"
+        segments = row["resolved"].split("::")
+        key = resolve(by_name, row["api"], source_hint(segments[:-1], row["api"], wrapped))
+        if key is None:
+            ambiguous.append(ambiguous_use(by_name, row["api"], where))
+        else:
+            direct[key].append(where)
 
     # Both kinds of entry can forward to a sibling entry point, so both seed the walk. A wrapper
     # helper is called by Servo but is not itself a manifest entry; a direct entry is a manifest
@@ -353,20 +450,29 @@ def summarize(servo_dir, manifest_path, mozjs_root, mozjs_sys_root, reviewed_pat
     # Servo runs them.
     seen = set()
     reached = collections.defaultdict(set)
-    queue = list(roots) + list(direct)
+    queue = list(roots) + [key[0] for key in direct]
     while queue:
         name = queue.pop()
         if name in seen:
             continue
         seen.add(name)
-        for child in entry_deps.get(name, ()):
-            reached[child].add(name)
+        for child, source in entry_deps.get(name, ()):
+            key = resolve(by_name, child, source)
+            if key is None:
+                ambiguous.append(ambiguous_use(by_name, child, f"mozjs {name}"))
+            else:
+                reached[key].add(name)
         for child in calls.get(name, ()):
             if child in mozjs_functions and child not in seen:
                 queue.append(child)
+    if ambiguous:
+        raise SystemExit(
+            "cannot tell which mozjs entry these uses select:\n  "
+            + "\n  ".join(sorted(set(ambiguous)))
+            + "\ncall it through js::jsapi, js::glue or js::rust::wrappers2"
+        )
 
-    reviewed = load_reviewed_usage(reviewed_path)
-    merge_reviewed_usage(direct, reached, reviewed, all_entries)
+    reviewed = merge_reviewed_usage(direct, reached, load_reviewed_usage(reviewed_path), by_name)
     return {
         "manifest": by_name,
         "direct": direct,
@@ -375,14 +481,112 @@ def summarize(servo_dir, manifest_path, mozjs_root, mozjs_sys_root, reviewed_pat
         "used": set(direct) | set(reached),
         "reviewed": reviewed,
     }
+
+
 def quote(value):
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def classify(result):
+    """Return `(status, mode)` for every used inventory key."""
+    statuses = statuses_by_key(result["manifest"])
+    classified = {}
+    for key in result["used"]:
+        reviewed = result["reviewed"].get(key)
+        mode = reviewed["mode"] if reviewed else ("direct" if key in result["direct"] else "indirect")
+        classified[key] = (statuses[key], mode)
+    return classified
+
+
+def provenance(result, key):
+    return sorted(set(result["direct"].get(key, [])) | set(result["via"].get(key, ())))
+
+
+def load_todo_allowlist(path):
+    """Return the reviewed `todo` uses by inventory key; a missing file allows none."""
+    if not os.path.exists(path):
+        return {}
+    with open(path, "rb") as handle:
+        document = tomllib.load(handle)
+    allowlist = {}
+    for entry in document.get("entry", []):
+        missing = [field for field in ("name", "arity", "source", "reason") if field not in entry]
+        if missing:
+            raise SystemExit(f"{path}: entry {entry.get('name')!r} has no {', '.join(missing)}")
+        if not isinstance(entry["reason"], str) or not entry["reason"].strip():
+            raise SystemExit(f"{path}: entry {entry['name']!r} has an empty reason")
+        guards = entry.get("unreachable_while", [])
+        if not isinstance(guards, list) or not all(isinstance(guard, str) for guard in guards):
+            raise SystemExit(f"{path}: entry {entry['name']!r}: unreachable_while is not a list")
+        key = entry_key(entry)
+        if key in allowlist:
+            raise SystemExit(f"{path}: duplicate entry {describe(key)}")
+        allowlist[key] = entry
+    return allowlist
+
+
+def todo_problems(usage, by_name, allowlist):
+    """Return why `usage` (inventory key -> provenance) breaks the `todo` allowlist."""
+    statuses = statuses_by_key(by_name)
+    problems = []
+    for key in sorted(usage):
+        if statuses.get(key) == "todo" and key not in allowlist:
+            where = usage[key][0] if usage[key] else "no provenance"
+            problems.append(f"Servo uses {describe(key)}, which panics on QuickJS: {where}")
+    for key, entry in sorted(allowlist.items()):
+        if key not in statuses:
+            problems.append(f"allowlisted {describe(key)} is not in the mozjs API inventory")
+        elif key not in usage:
+            problems.append(f"allowlisted {describe(key)} is stale: Servo no longer uses it")
+        elif statuses[key] != "todo":
+            problems.append(f"allowlisted {describe(key)} is stale: it is {statuses[key]} now")
+        for guard in entry.get("unreachable_while", []):
+            guard_statuses = {candidate["status"] for candidate in by_name.get(guard, [])}
+            if not guard_statuses:
+                problems.append(
+                    f"allowlisted {describe(key)}: {guard} is not in the mozjs API inventory"
+                )
+            elif "implemented" in guard_statuses:
+                problems.append(
+                    f"allowlisted {describe(key)} is unreachable only while {guard} is not "
+                    f"implemented, but it is now; review whether Servo can reach it"
+                )
+    return problems
+
+
+def check_todo(usage, by_name, allowlist_path, problems=()):
+    problems = list(problems) + todo_problems(usage, by_name, load_todo_allowlist(allowlist_path))
+    if problems:
+        for problem in problems:
+            print(f"error: {problem}", file=sys.stderr)
+        print(
+            f"Implement the entry in the shim, or list it with the reason Servo cannot reach it "
+            f"in {allowlist_path}; remove stale entries.",
+            file=sys.stderr,
+        )
+        return 1
+    statuses = statuses_by_key(by_name)
+    used = sum(statuses.get(key) == "todo" for key in usage)
+    print(f"servo mozjs todo usage ok: Servo uses {used} todo entries, all allowlisted")
+    return 0
+
+
+def check_stored_todo_usage(usage_path, by_name, allowlist_path):
+    """Run the `todo` check on the checked-in usage file, which must agree with the snapshot."""
+    _scope, entries = load_usage(usage_path)
+    statuses = statuses_by_key(by_name)
+    problems = []
+    for key, entry in sorted(entries.items()):
+        if statuses.get(key, "absent") != entry.get("status"):
+            problems.append(
+                f"{usage_path}: {describe(key)} is {entry.get('status')}, but the snapshot says "
+                f"{statuses.get(key, 'absent')}; rerun 'run.sh scan-mozjs-surface'"
+            )
+    usage = {key: entry.get("provenance", []) for key, entry in entries.items()}
+    return check_todo(usage, by_name, allowlist_path, problems)
+
+
 def render_scope(result):
-    by_name = result["manifest"]
-    direct = result["direct"]
-    reached = result["via"]
     lines = [
         "# The mozjs surface Servo actually uses.\n",
         "#\n",
@@ -393,41 +597,64 @@ def render_scope(result):
         "[scope]\n",
         'owner = "servo"\n',
         "description = \"mozjs entries Servo calls directly or reaches through wrappers\"\n",
-        f"entries = {len(result['used'])}\n",
     ]
-    for name in sorted(result["used"]):
-        entries = by_name[name]
-        status = status_of(entries)
-        reviewed = result["reviewed"].get(name)
-        mode = reviewed["mode"] if reviewed else ("direct" if name in direct else "indirect")
-        evidence = []
-        if name in direct:
-            evidence.extend(direct[name])
-        if name in reached:
-            evidence.extend(sorted(reached[name]))
+    if "servo_commit" in result:
+        lines.append(f"servo_commit = {quote(result['servo_commit'])}\n")
+    lines.append(f"entries = {len(result['used'])}\n")
+    for key, (status, mode) in sorted(classify(result).items()):
+        name, arity, source = key
         lines.append("\n[[entry]]\n")
         lines.append(f"name = {quote(name)}\n")
+        lines.append(f"arity = {arity}\n")
+        lines.append(f"source = {quote(source)}\n")
         lines.append(f"status = {quote(status)}\n")
         lines.append(f"mode = {quote(mode)}\n")
         lines.append("provenance = [\n")
-        for item in sorted(set(evidence)):
+        for item in provenance(result, key):
             lines.append(f"  {quote(item)},\n")
         lines.append("]\n")
     return "".join(lines)
 
 
-def load_scope_entries(path):
+def servo_revision(servo_dir):
+    """Return the scanned Servo commit, with `-dirty` when the scanned trees differ from it."""
+    def git(*arguments):
+        try:
+            completed = subprocess.run(
+                ["git", "-C", servo_dir, *arguments], text=True, capture_output=True
+            )
+        except OSError:
+            return None
+        return completed.stdout.strip() if completed.returncode == 0 else None
+
+    head = git("rev-parse", "HEAD")
+    if not head:
+        return "unknown"
+    return head + ("-dirty" if git("status", "--porcelain", "--", "components", "ports") else "")
+
+
+def load_usage(path):
+    """Return the usage file's `[scope]` table and its entries by inventory key."""
     with open(path, "rb") as handle:
         document = tomllib.load(handle)
     entries = {}
     for entry in document.get("entry", []):
-        entries[entry["name"]] = (entry.get("status"), entry.get("mode"))
-    declared = document.get("scope", {}).get("entries")
+        if "arity" not in entry or "source" not in entry:
+            raise SystemExit(
+                f"{path}: entry {entry.get('name')!r} has no arity or source; "
+                f"regenerate it with 'run.sh scan-mozjs-surface'"
+            )
+        key = entry_key(entry)
+        if key in entries:
+            raise SystemExit(f"{path}: duplicate entry {describe(key)}")
+        entries[key] = entry
+    scope = document.get("scope", {})
+    declared = scope.get("entries")
     if declared is not None and declared != len(entries):
         raise SystemExit(
             f"{path}: scope.entries says {declared}, but there are {len(entries)} entries"
         )
-    return entries
+    return scope, entries
 
 
 def check_scope(path, result):
@@ -437,33 +664,34 @@ def check_scope(path, result):
             file=sys.stderr,
         )
         return 1
-    recorded = load_scope_entries(path)
-    generated = {
-        name: (
-            status_of(result["manifest"][name]),
-            "direct" if name in result["direct"] else "indirect",
-        )
-        for name in result["used"]
-    }
-    for name, entry in result["reviewed"].items():
-        expected = (status_of(result["manifest"][name]), entry["mode"])
-        if name in generated and generated[name] != expected:
-            generated[name] = expected
+    scope, entries = load_usage(path)
+    recorded = {key: (entry.get("status"), entry.get("mode")) for key, entry in entries.items()}
+    generated = classify(result)
     removed = sorted(set(recorded) - set(generated))
     added = sorted(set(generated) - set(recorded))
     changed = sorted(
-        name for name in set(recorded) & set(generated) if recorded[name] != generated[name]
+        key for key in set(recorded) & set(generated) if recorded[key] != generated[key]
+    )
+    print(
+        f"usage file scanned from Servo {scope.get('servo_commit', 'unknown')}; "
+        f"this scan is Servo {result.get('servo_commit', 'unknown')}"
     )
     if removed or added or changed:
         print(f"error: {path} is stale for Servo's current mozjs usage", file=sys.stderr)
-        for name in added:
-            print(f"  + {name}: {generated[name][0]} [{generated[name][1]}]", file=sys.stderr)
-        for name in removed:
-            print(f"  - {name}: {recorded[name][0]} [{recorded[name][1]}]", file=sys.stderr)
-        for name in changed:
+        for key in added:
             print(
-                f"  ~ {name}: {recorded[name][0]} [{recorded[name][1]}] -> "
-                f"{generated[name][0]} [{generated[name][1]}]",
+                f"  + {describe(key)}: {generated[key][0]} [{generated[key][1]}]",
+                file=sys.stderr,
+            )
+        for key in removed:
+            print(
+                f"  - {describe(key)}: {recorded[key][0]} [{recorded[key][1]}]",
+                file=sys.stderr,
+            )
+        for key in changed:
+            print(
+                f"  ~ {describe(key)}: {recorded[key][0]} [{recorded[key][1]}] -> "
+                f"{generated[key][0]} [{generated[key][1]}]",
                 file=sys.stderr,
             )
         print(
@@ -481,11 +709,20 @@ def main(argv=None):
     parser.add_argument("--servo-dir", default=".")
     parser.add_argument("--inventory", required=True)
     parser.add_argument("--usage", required=True)
-    parser.add_argument("--mozjs-root", required=True)
-    parser.add_argument("--mozjs-sys-root", required=True)
-    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--mozjs-root")
+    parser.add_argument("--mozjs-sys-root")
+    parser.add_argument("--todo-allowlist", default=TODO_ALLOWLIST)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true")
+    mode.add_argument("--check-todo", action="store_true")
     args = parser.parse_args(argv)
 
+    scope_path = os.path.abspath(args.usage)
+    if args.check_todo:
+        by_name = load_manifest(os.path.abspath(args.inventory))
+        return check_stored_todo_usage(scope_path, by_name, os.path.abspath(args.todo_allowlist))
+    if not args.mozjs_root or not args.mozjs_sys_root:
+        parser.error("scanning Servo needs --mozjs-root and --mozjs-sys-root")
     servo_dir = os.path.abspath(args.servo_dir)
     result = summarize(
         servo_dir,
@@ -493,14 +730,21 @@ def main(argv=None):
         os.path.abspath(args.mozjs_root),
         os.path.abspath(args.mozjs_sys_root),
     )
-    scope_path = os.path.abspath(args.usage)
+    result["servo_commit"] = servo_revision(servo_dir)
+    usage = {key: provenance(result, key) for key in result["used"]}
     if args.check:
-        return check_scope(scope_path, result)
+        stale = check_scope(scope_path, result)
+        todo = check_todo(usage, result["manifest"], os.path.abspath(args.todo_allowlist))
+        return stale or todo
     with open(scope_path, "w", encoding="utf-8") as handle:
         handle.write(render_scope(result))
-    rendered = load_scope_entries(scope_path)
-    direct = sum(mode == "direct" for _status, mode in rendered.values())
-    indirect = sum(mode == "indirect" for _status, mode in rendered.values())
+    for problem in todo_problems(
+        usage, result["manifest"], load_todo_allowlist(os.path.abspath(args.todo_allowlist))
+    ):
+        print(f"warning: {problem}", file=sys.stderr)
+    _scope, rendered = load_usage(scope_path)
+    direct = sum(entry["mode"] == "direct" for entry in rendered.values())
+    indirect = sum(entry["mode"] == "indirect" for entry in rendered.values())
     print(
         f"wrote {args.usage}: {len(result['used'])} entries "
         f"({direct} direct, {indirect} indirect)"

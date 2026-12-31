@@ -34,18 +34,26 @@ def load_inventory(path):
     return document["api"]
 
 
+def entry_key(entry):
+    return (entry["name"], entry["arity"], entry["source"])
+
+
 def load_scope(path):
+    """Return the usage entries by inventory key (name, arity, source)."""
     with open(path, "rb") as file:
         document = tomllib.load(file)
     scope = {}
     for entry in document.get("entry", []):
         name = entry["name"]
-        if name in scope:
+        if "arity" not in entry or "source" not in entry:
+            raise SystemExit(f"{path}: scope entry {name!r} has no arity or source")
+        key = entry_key(entry)
+        if key in scope:
             raise SystemExit(f"{path}: duplicate scope entry {name!r}")
         provenance = entry.get("provenance")
         if not isinstance(provenance, list) or not provenance:
             raise SystemExit(f"{path}: scope entry {name!r} has no provenance")
-        scope[name] = entry
+        scope[key] = entry
     declared = document.get("scope", {}).get("entries")
     if declared is not None and declared != len(scope):
         raise SystemExit(
@@ -90,6 +98,7 @@ def main(argv):
     by_name = collections.defaultdict(list)
     for entry in entries:
         by_name[entry["name"]].append(entry)
+    inventory = {entry_key(entry): entry["status"] for entry in entries}
 
     statuses = {
         name: (
@@ -100,14 +109,17 @@ def main(argv):
         for name, matches in by_name.items()
     }
 
+    # Cases name entries without arity or source, so a case covers every used entry of its name.
+    scope_by_name = collections.defaultdict(list)
     errors = []
-    for name, entry in scope.items():
-        matches = by_name.get(name)
-        if not matches:
+    for key, entry in scope.items():
+        name = key[0]
+        scope_by_name[name].append(key)
+        if key not in inventory:
             errors.append(f"usage entry {name} is not in the mozjs API inventory")
             continue
         expected = entry.get("status")
-        actual = statuses[name]
+        actual = inventory[key]
         if expected != actual:
             errors.append(f"usage entry {name} says {expected}, inventory says {actual}")
 
@@ -119,44 +131,45 @@ def main(argv):
             matches = by_name.get(name)
             if not matches:
                 errors.append(f"{case_id}: {name} is not in the mozjs API inventory")
-            elif statuses[name] != "implemented":
-                if name in scope:
+            elif name in scope_by_name:
+                for key in scope_by_name[name]:
                     # A scoped entry the shim does not implement yet still needs a case. The
                     # case documents today's behaviour; the QuickJS diff decides whether the
                     # recorded divergence is a known defect or a fixable bug.
-                    covered_unimplemented.add(name)
-                else:
-                    errors.append(
-                        f"{case_id}: {name} is classified {statuses[name]}, not implemented"
-                    )
-            elif name not in scope:
-                covered_outside_scope.add(name)
+                    if inventory.get(key) == "implemented":
+                        covered_eligible.add(key)
+                    else:
+                        covered_unimplemented.add(key)
+            elif statuses[name] != "implemented":
+                errors.append(
+                    f"{case_id}: {name} is classified {statuses[name]}, not implemented"
+                )
             else:
-                covered_eligible.add(name)
+                covered_outside_scope.add(name)
 
-        if not set(apis) & set(scope):
+        if not set(apis) & set(scope_by_name):
             errors.append(f"{case_id}: case has no entry in servo-mozjs-api-usage.toml")
 
     eligible = {
-        name for name, entry in scope.items() if entry.get("status") == "implemented"
+        key for key, entry in scope.items() if entry.get("status") == "implemented"
     }
     missing = eligible - covered_eligible
     if missing:
         errors.append(f"{len(missing)} scoped mozjs entry points have no contract case")
-        for name in sorted(missing):
-            errors.append(f"  {name}: {scope[name]['provenance'][0]}")
+        for key in sorted(missing):
+            errors.append(f"  {key[0]}: {scope[key]['provenance'][0]}")
 
     unimplemented = {
-        name for name, entry in scope.items() if entry.get("status") != "implemented"
+        key for key, entry in scope.items() if entry.get("status") != "implemented"
     }
     missing_unimplemented = unimplemented - covered_unimplemented
     if missing_unimplemented:
         errors.append(
             f"{len(missing_unimplemented)} scoped mozjs entry points are not exercised by any case"
         )
-        for name in sorted(missing_unimplemented):
+        for key in sorted(missing_unimplemented):
             errors.append(
-                f"  {name} ({scope[name]['status']}): {scope[name]['provenance'][0]}"
+                f"  {key[0]} ({scope[key]['status']}): {scope[key]['provenance'][0]}"
             )
 
     if errors:

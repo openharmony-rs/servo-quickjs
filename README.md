@@ -42,6 +42,9 @@ The coverage scope is still Servo's: `scan-mozjs-surface` reads a Servo checkout
 `servo-mozjs-api-usage.toml`.
 `SERVO_DIR` also accepts a clone URL, which the suite sparse-clones at `SERVO_REF` into
 `SERVO_CACHE`; the Servo checkout is read-only input, so it needs no test changes of its own.
+CI fails when that usage contains an entry the shim leaves as a panicking `todo` stub, unless
+`engine-contract/servo-mozjs-todo-allowlist.toml` gives the reason Servo cannot reach it: in every
+pull request for the checked-in usage, and daily for a fresh scan of servo-ohos `ohos-main`.
 A shim change that resolves a diff needs a record in `quickjs-shim-fix-records.md`;
 `run-contract-gate` checks that along with the engine comparison and case coverage. See
 [engine-contract/README.md](engine-contract/README.md).

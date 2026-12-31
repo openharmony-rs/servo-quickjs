@@ -174,6 +174,15 @@ class ManifestVerifyTest(unittest.TestCase):
         result, output = self.verify()
         self.assertEqual(result, 0, output)
 
+    def test_moved_shim_code_leaves_the_manifest_unchanged(self):
+        self.generate()
+        with open(self.manifest, encoding="utf-8") as file:
+            before = file.read()
+        self.write_engine(20)
+        self.generate()
+        with open(self.manifest, encoding="utf-8") as file:
+            self.assertEqual(file.read(), before)
+
     def test_verify_reports_a_new_bindgen_entry(self):
         self.generate()
         self.write(

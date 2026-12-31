@@ -426,12 +426,13 @@ def call_sites(text, env_for, glob_js_for, is_known_api=None):
             head = path.split("::")[0]
             target = env.get(head, {}).get("module")
             if target and is_js_module(target) and "::" in path:
-                sites.append((path.split("::")[-1], start, match.group(0).strip(), path))
+                resolved = target + path[len(head) :]
+                sites.append((path.split("::")[-1], start, match.group(0).strip(), resolved))
                 continue
             continue
         entry = env.get(name)
         if entry and "api" in entry:
-            sites.append((entry["api"], start, match.group(0).strip(), name))
+            sites.append((entry["api"], start, match.group(0).strip(), entry.get("path", name)))
         elif entry and "module" in entry and glob_js:
             sites.append((name, start, match.group(0).strip(), name))
         elif glob_js and is_known_api is not None and is_known_api(name):
@@ -491,7 +492,9 @@ def scan(servo_dir, manifest):
                     continue
                 api = js_api_name(joined)
                 if api:
-                    exports.setdefault(module, {})[alias] = {"api": api}
+                    # Keep the module path: `js::jsapi::X` and `js::glue::X` may be different
+                    # entries with the same name.
+                    exports.setdefault(module, {})[alias] = {"api": api, "path": joined}
 
     # Resolve internal re-exports to a fixpoint. Module paths are approximate; a use is attached
     # to the enclosing `mod` block when the source has one.
