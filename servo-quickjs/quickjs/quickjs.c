@@ -18254,13 +18254,154 @@ static int JS_IteratorClose(JSContext *ctx, JSValueConst enum_obj,
     return res;
 }
 
+static JSValue js_array_iterator_next(JSContext *ctx, JSValueConst this_val,
+                                      int argc, JSValueConst *argv,
+                                      BOOL *pdone, int magic);
+static JSValue js_array_iterator_at(JSContext *ctx, JSValueConst arr, uint32_t idx);
+
+/* Servo (Q98): for-of loops and array destructuring in functions that are not generators
+   iterate an Array without an iterator object when its Symbol.iterator is the running
+   realm's Array.prototype.values and that realm's %ArrayIteratorPrototype%.next is the
+   built-in data property. The enum_rec is then (the next index as an int, the Array, catch
+   offset) instead of (iterator, next method, catch offset), whose iterator slot holds an
+   object or undefined. Steps read the length and the element as the built-in next does;
+   closing looks for "return" without side effects and makes the iterator only if there may
+   be one. Generators keep the iterator: yield* (iterator_next, iterator_call) and an async
+   generator's return (get_field2) use the iterator slot as an object. The skipped call of
+   values() is counted as an interrupt poll, and made instead where the poll would call the
+   handler, a native-call hook is set or the stack is near its limit, as in
+   js_call_char_code_at(). Out of line, to keep JS_CallInternal() small.
+
+   sp[-1] is an Array: makes the record and returns undefined, or returns the iterator as
+   GetIterator() does, or an exception. */
+static no_inline JSValue js_for_of_array_start(JSContext *ctx, JSValue *sp)
+{
+    JSValueConst proto;
+    JSValue method, ret;
+    JSShapeProperty *prs;
+    JSProperty *pr;
+    JSCFunctionType ft;
+
+    method = JS_GetProperty(ctx, sp[-1], JS_ATOM_Symbol_iterator);
+    if (JS_IsException(method))
+        return method;
+    /* after the lookup: a getter can run host code that calls
+       JS_SetClassProto() */
+    proto = ctx->class_proto[JS_CLASS_ARRAY_ITERATOR];
+    if (JS_VALUE_GET_TAG(method) != JS_TAG_OBJECT ||
+        JS_VALUE_GET_TAG(ctx->array_proto_values) != JS_TAG_OBJECT ||
+        JS_VALUE_GET_OBJ(method) != JS_VALUE_GET_OBJ(ctx->array_proto_values) ||
+        JS_VALUE_GET_TAG(proto) != JS_TAG_OBJECT)
+        goto iterator;
+#ifdef CONFIG_DEBUGGER
+    if (ctx->rt->native_call_hook)
+        goto iterator;
+#endif
+    prs = find_own_property(&pr, JS_VALUE_GET_OBJ(proto), JS_ATOM_next);
+    ft.iterator_next = js_array_iterator_next;
+    if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL ||
+        !JS_IsCFunction(ctx, pr->u.value, ft.generic, 0))
+        goto iterator;
+    if (ctx->interrupt_counter <= 1 ||
+        js_check_stack_overflow(ctx->rt, 16384))
+        goto iterator;
+    ctx->interrupt_counter--;
+    JS_FreeValue(ctx, method);
+    sp[0] = sp[-1];
+    sp[-1] = JS_NewInt32(ctx, 0);
+    return JS_UNDEFINED;
+ iterator:
+    if (!JS_IsFunction(ctx, method)) {
+        JS_FreeValue(ctx, method);
+        return JS_ThrowTypeError(ctx, "value is not iterable");
+    }
+    ret = JS_GetIterator2(ctx, sp[-1], method);
+    JS_FreeValue(ctx, method);
+    return ret;
+}
+
+/* Servo (Q98): the step of a record of js_for_of_array_start() in 'rec' whose element
+   js_for_of_next() does not read itself, as %ArrayIteratorPrototype%.next makes it: the
+   element, or undefined with the record done (its index undefined) and its Array
+   released, or an exception with the record done. */
+static no_inline JSValue js_for_of_array_next(JSContext *ctx, JSValue *rec)
+{
+    uint32_t idx = JS_VALUE_GET_INT(rec[0]), len;
+    JSValue value;
+
+    rec[0] = JS_UNDEFINED;
+    if (js_get_length32(ctx, &len, rec[1]))
+        return JS_EXCEPTION;
+    if (idx >= len) {
+        value = rec[1];
+        rec[1] = JS_UNDEFINED;
+        JS_FreeValue(ctx, value);
+        return JS_UNDEFINED;
+    }
+    value = JS_GetPropertyUint32(ctx, rec[1], idx);
+    if (!JS_IsException(value)) {
+        /* idx < len <= 2^32 - 1 */
+        rec[0] = JS_NewInt32(ctx, (int32_t)(idx + 1));
+    }
+    return value;
+}
+
+/* Servo (Q98): closes the record of js_for_of_array_start() whose index and Array are
+   rec[0] and rec[1] as JS_IteratorClose() closes the iterator it stands for, and frees
+   the Array. */
+static no_inline int js_for_of_array_close(JSContext *ctx, JSValue *rec,
+                                           BOOL is_exception_pending)
+{
+    JSValueConst proto = ctx->class_proto[JS_CLASS_ARRAY_ITERATOR];
+    JSObject *p;
+    JSProperty *pr;
+    JSValue iter, ex_obj = JS_UNDEFINED;
+    int res = is_exception_pending ? -1 : 0;
+
+    if (js_is_terminating(ctx)) {
+        res = -1;
+        goto done;
+    }
+    if (JS_VALUE_GET_TAG(proto) != JS_TAG_OBJECT)
+        goto make_iterator;
+    for (p = JS_VALUE_GET_OBJ(proto); p; p = p->shape->proto) {
+        if (p->is_exotic || find_own_property(&pr, p, JS_ATOM_return))
+            goto make_iterator;
+    }
+ done:
+    JS_FreeValue(ctx, rec[1]);
+    return res;
+ make_iterator:
+    /* keep a pending exception if the allocation fails */
+    if (is_exception_pending)
+        ex_obj = JS_GetException(ctx);
+    iter = js_array_iterator_at(ctx, rec[1], JS_VALUE_GET_INT(rec[0]));
+    if (is_exception_pending)
+        JS_Throw(ctx, ex_obj);
+    /* from here only the iterator holds the Array, as on the iterator path */
+    JS_FreeValue(ctx, rec[1]);
+    if (JS_IsException(iter))
+        return -1;
+    res = JS_IteratorClose(ctx, iter, is_exception_pending);
+    JS_FreeValue(ctx, iter);
+    return res;
+}
+
 /* obj -> enum_rec (3 slots) */
 static __exception int js_for_of_start(JSContext *ctx, JSValue *sp,
-                                       BOOL is_async)
+                                       BOOL is_async, BOOL allow_array)
 {
     JSValue op1, obj, method;
     op1 = sp[-1];
-    obj = JS_GetIterator(ctx, op1, is_async);
+    if (allow_array && JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT &&
+        JS_VALUE_GET_OBJ(op1)->class_id == JS_CLASS_ARRAY) {
+        /* Servo (Q98) */
+        obj = js_for_of_array_start(ctx, sp);
+        if (JS_IsUndefined(obj))
+            return 0;
+    } else {
+        obj = JS_GetIterator(ctx, op1, is_async);
+    }
     if (JS_IsException(obj))
         return -1;
     JS_FreeValue(ctx, op1);
@@ -18281,7 +18422,26 @@ static __exception int js_for_of_next(JSContext *ctx, JSValue *sp, int offset)
     JSValue value = JS_UNDEFINED;
     int done = 1;
 
-    if (likely(!JS_IsUndefined(sp[offset]))) {
+    if (JS_VALUE_GET_TAG(sp[offset]) == JS_TAG_INT) {
+        /* Servo (Q98): a record of js_for_of_array_start(), whose element at the
+           index is read here if it is one of a fast array and the index is below
+           the length, which the built-in next tests (an int in prop[0], as
+           js_array_push() reads it) */
+        uint32_t idx = JS_VALUE_GET_INT(sp[offset]);
+        JSObject *p = JS_VALUE_GET_OBJ(sp[offset + 1]);
+        if (likely(p->fast_array && idx < p->u.array.count &&
+                   JS_VALUE_GET_TAG(p->prop[0].u.value) == JS_TAG_INT &&
+                   idx < (uint32_t)JS_VALUE_GET_INT(p->prop[0].u.value))) {
+            value = JS_DupValue(ctx, p->u.array.u.values[idx]);
+            sp[offset] = JS_NewInt32(ctx, (int32_t)(idx + 1));
+            done = 0;
+        } else {
+            value = js_for_of_array_next(ctx, sp + offset);
+            if (JS_IsException(value))
+                return -1;
+            done = JS_IsUndefined(sp[offset]);
+        }
+    } else if (likely(!JS_IsUndefined(sp[offset]))) {
         value = JS_IteratorNext(ctx, sp[offset], sp[offset + 1], 0, NULL, &done);
         if (JS_IsException(value))
             done = -1;
@@ -18380,10 +18540,6 @@ static JSValue js_create_iterator_result(JSContext *ctx,
     }
     return obj;
 }
-
-static JSValue js_array_iterator_next(JSContext *ctx, JSValueConst this_val,
-                                      int argc, JSValueConst *argv,
-                                      BOOL *pdone, int magic);
 
 static JSValue js_create_array_iterator(JSContext *ctx, JSValueConst this_val,
                                         int argc, JSValueConst *argv, int magic);
@@ -21449,7 +21605,8 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             BREAK;
         CASE(OP_for_of_start):
             sf->cur_pc = pc;
-            if (js_for_of_start(ctx, sp, FALSE))
+            /* Servo (Q98): no record without an iterator in generators */
+            if (js_for_of_start(ctx, sp, FALSE, !(b->func_kind & JS_FUNC_GENERATOR)))
                 goto exception;
             sp += 1;
             *sp++ = JS_NewCatchOffset(ctx, 0);
@@ -21472,7 +21629,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             BREAK;
         CASE(OP_for_await_of_start):
             sf->cur_pc = pc;
-            if (js_for_of_start(ctx, sp, TRUE))
+            if (js_for_of_start(ctx, sp, TRUE, FALSE))
                 goto exception;
             sp += 1;
             *sp++ = JS_NewCatchOffset(ctx, 0);
@@ -21493,7 +21650,17 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
         CASE(OP_iterator_close):
             /* iter_obj next catch_offset -> */
             sp--; /* drop the catch offset to avoid getting caught by exception */
-            JS_FreeValue(ctx, sp[-1]); /* drop the next method */
+            if (JS_VALUE_GET_TAG(sp[-2]) == JS_TAG_INT) {
+                /* Servo (Q98): index and Array of js_for_of_array_start() */
+                sf->cur_pc = pc;
+                sp -= 2;
+                if (js_for_of_array_close(ctx, sp, FALSE))
+                    goto exception;
+                BREAK;
+            }
+            /* drop the next method, or the undefined of a done record of
+               js_for_of_array_start() */
+            JS_FreeValue(ctx, sp[-1]);
             sp--;
             if (!JS_IsUndefined(sp[-1])) {
                 sf->cur_pc = pc;
@@ -23202,9 +23369,17 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 int pos = JS_VALUE_GET_INT(val);
                 if (pos == 0) {
                     /* enumerator: close it with a throw */
-                    JS_FreeValue(ctx, sp[-1]); /* drop the next method */
-                    sp--;
-                    JS_IteratorClose(ctx, sp[-1], TRUE);
+                    if (JS_VALUE_GET_TAG(sp[-2]) == JS_TAG_INT) {
+                        /* Servo (Q98): index and Array of js_for_of_array_start() */
+                        js_for_of_array_close(ctx, sp - 2, TRUE);
+                        sp--;
+                    } else {
+                        /* drop the next method, or the Array or undefined of a done
+                           record of js_for_of_array_start() */
+                        JS_FreeValue(ctx, sp[-1]);
+                        sp--;
+                        JS_IteratorClose(ctx, sp[-1], TRUE);
+                    }
                     /* Servo: a termination while closing is not caught;
                        the rest of the stack is freed with the frame (Q37) */
                     if (js_is_terminating(ctx))
@@ -49968,6 +50143,16 @@ static JSValue js_create_array_iterator(JSContext *ctx, JSValueConst this_val,
  fail:
     JS_FreeValue(ctx, arr);
     return JS_EXCEPTION;
+}
+
+/* Servo (Q98): the iterator that Array.prototype.values() makes for 'arr', advanced to
+   'idx', for js_for_of_array_close(). */
+static JSValue js_array_iterator_at(JSContext *ctx, JSValueConst arr, uint32_t idx)
+{
+    JSValue iter = js_create_array_iterator(ctx, arr, 0, NULL, JS_ITERATOR_KIND_VALUE);
+    if (!JS_IsException(iter))
+        JS_VALUE_GET_OBJ(iter)->u.array_iterator_data->idx = idx;
+    return iter;
 }
 
 static JSValue js_array_iterator_next(JSContext *ctx, JSValueConst this_val,
