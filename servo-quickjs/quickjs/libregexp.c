@@ -2515,6 +2515,11 @@ static void *lre_bytecode_realloc(void *opaque, void *ptr, size_t size)
     }
 }
 
+/* Servo: the length of the search loop "split_goto_first; any; goto" that
+   lre_compile() emits first for a regexp that is not sticky, and that
+   lre_exec() reads. */
+#define RE_SEARCH_LOOP_LEN (5 + 1 + 5)
+
 /* 'buf' must be a zero terminated UTF-8 string of length buf_len.
    Return NULL if error and allocate an error message in *perror_msg,
    otherwise the compiled bytecode and its length in plen.
@@ -2558,7 +2563,7 @@ uint8_t *lre_compile(int *plen, char *error_msg, int error_msg_size,
            implementation */
         re_emit_op_u32(s, REOP_split_goto_first, 1 + 5);
         re_emit_op(s, REOP_any);
-        re_emit_op_u32(s, REOP_goto, -(5 + 1 + 5));
+        re_emit_op_u32(s, REOP_goto, -RE_SEARCH_LOOP_LEN); /* Servo: shared with lre_exec() */
     }
     re_emit_op_u8(s, REOP_save_start, 0);
 
@@ -3320,6 +3325,51 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture,
     }
 }
 
+/* Servo: the code unit that every match starts with when the bytecode 'pc'
+   (after the header) is lre_compile()'s search loop, "save_start 0" and a
+   pattern that starts with a character matched exactly (REOP_char) which is
+   not a surrogate; -1 otherwise. Any other prefix turns the skip off. */
+static int lre_get_first_char(const uint8_t *pc)
+{
+    uint32_t c;
+
+    /* in this order, so that no byte past the prefix is read unless the
+       prefix is there */
+    if (pc[0] != REOP_split_goto_first || get_u32(pc + 1) != 1 + 5 ||
+        pc[5] != REOP_any ||
+        pc[6] != REOP_goto || get_u32(pc + 7) != (uint32_t)-RE_SEARCH_LOOP_LEN ||
+        pc[RE_SEARCH_LOOP_LEN] != REOP_save_start ||
+        pc[RE_SEARCH_LOOP_LEN + 1] != 0 ||
+        pc[RE_SEARCH_LOOP_LEN + 2] != REOP_char)
+        return -1;
+    c = get_u16(pc + RE_SEARCH_LOOP_LEN + 3);
+    /* with the u or v flag, the low half of a pair matches where the search
+       loop does not start a match (inside the pair) */
+    if (is_surrogate(c))
+        return -1;
+    return c;
+}
+
+/* Servo: the first position from 'cptr' at which the code unit 'c' is, or
+   NULL. */
+static const uint8_t *lre_find_char(const uint8_t *cptr, const uint8_t *cbuf_end,
+                                    int cbuf_type, uint16_t c)
+{
+    if (cbuf_type == 0) {
+        if (c > 0xff)
+            return NULL;
+        return memchr(cptr, c, cbuf_end - cptr);
+    } else {
+        const uint16_t *p = (const uint16_t *)cptr;
+        const uint16_t *end = (const uint16_t *)cbuf_end;
+        for (; p < end; p++) {
+            if (*p == c)
+                return (const uint8_t *)p;
+        }
+        return NULL;
+    }
+}
+
 /* Return 1 if match, 0 if not match or < 0 if error (see LRE_RET_x). cindex is the
    starting position of the match and must be such as 0 <= cindex <=
    clen. */
@@ -3328,8 +3378,8 @@ int lre_exec(uint8_t **capture,
              int cbuf_type, void *opaque)
 {
     REExecContext s_s, *s = &s_s;
-    int re_flags, i, ret;
-    const uint8_t *cptr;
+    int re_flags, i, ret, first_char;
+    const uint8_t *cptr, *pc;
 
     re_flags = lre_get_flags(bc_buf);
     s->is_unicode = (re_flags & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS)) != 0;
@@ -3356,7 +3406,39 @@ int lre_exec(uint8_t **capture,
         }
     }
 
-    ret = lre_exec_backtrack(s, capture, bc_buf + RE_HEADER_LEN, cptr);
+    pc = bc_buf + RE_HEADER_LEN;
+    first_char = -1;
+    if (!(re_flags & LRE_FLAG_STICKY))
+        first_char = lre_get_first_char(pc);
+    /* Servo: a match can only start where its first character is, so
+       instead of the search loop, which tries every position, try a match
+       from after the loop at each position of that character, in the same
+       order. */
+    if (first_char >= 0)
+        pc += RE_SEARCH_LOOP_LEN;
+    for (;;) {
+        if (first_char >= 0) {
+            cptr = lre_find_char(cptr, s->cbuf_end, s->cbuf_type, first_char);
+            if (!cptr) {
+                ret = 0;
+                break;
+            }
+        }
+        ret = lre_exec_backtrack(s, capture, pc, cptr);
+        if (ret != 0 || first_char < 0)
+            break;
+        /* Servo: an attempt that fails with no state left on the stack does
+           not undo its captures, so clear them, and poll for interrupts once
+           per failed attempt, none on a match or an error (the search loop
+           polls twice per position). */
+        if (lre_poll_timeout(s)) {
+            ret = LRE_RET_TIMEOUT;
+            break;
+        }
+        for(i = 0; i < s->capture_count * 2; i++)
+            capture[i] = NULL;
+        cptr += s->cbuf_type == 0 ? 1 : 2;
+    }
 
     if (s->stack_buf != s->static_stack_buf)
         lre_realloc(s->opaque, s->stack_buf, 0);
